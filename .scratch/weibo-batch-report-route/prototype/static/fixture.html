@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>本地举报 fixture</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main>
+    <h1>本地固定举报 fixture</h1>
+    <p class="warning">此页面不是微博，所有提交与回执均为本地模拟。</p>
+    <img src="https://example.invalid/must-be-blocked.png" alt="必须被网络守护阻断的外部图片" width="1" height="1">
+    <p id="captcha" hidden>验证码：请人工处理</p>
+    <p id="login-expired" hidden>登录已失效</p>
+    <p id="error-banner" hidden>异常提示</p>
+    <label>举报类型 <input id="fixture-type"></label>
+    <label>说明 <textarea id="fixture-explanation"></textarea></label>
+    <label>证据 <textarea id="fixture-evidence"></textarea></label>
+    <button id="submit-report" type="button">提交当前一条（模拟）</button>
+    <p id="receipt" hidden></p>
+  </main>
+  <script>
+    const scenario = location.pathname.split('/').pop();
+    if (scenario === 'captcha') document.querySelector('#captcha').hidden = false;
+    if (scenario === 'selector-drift') document.querySelector('#submit-report').id = 'changed-submit';
+    document.querySelector('#changed-submit, #submit-report').addEventListener('click', () => {
+      if (scenario === 'no-receipt') return;
+      const receipt = document.querySelector('#receipt');
+      receipt.textContent = 'FAKE-001';
+      receipt.hidden = false;
+    });
+  </script>
+</body>
+</html>

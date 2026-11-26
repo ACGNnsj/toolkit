@@ -1,0 +1,30 @@
+test_captcha_fixture_pauses_queue (test_browser.BrowserFlowTest.test_captcha_fixture_pauses_queue) ... EPERM: Failed to write file C:/Users/ASUS/.dsh/cpu-prof\CPU.20261126.175927.37668.0.001.cpuprofile
+ok
+test_no_receipt_ui_closure_does_not_resubmit (test_browser.BrowserFlowTest.test_no_receipt_ui_closure_does_not_resubmit) ... D:\toolkit\.agents\worktrees\prototype-report-loop\.scratch\weibo-batch-report-route\prototype\.venv\Lib\site-packages\playwright\_impl\utils\zones.py:56: ResourceWarning: unclosed <socket.socket [closed] fd=800, family=2, type=1, proto=0>
+  token = _async_local_storage.set(self)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+EPERM: Failed to write file C:/Users/ASUS/.dsh/cpu-prof\CPU.20261126.175929.49712.0.001.cpuprofile
+ok
+test_pre_submit_failure_is_retried_in_real_fixture (test_browser.BrowserFlowTest.test_pre_submit_failure_is_retried_in_real_fixture) ... EPERM: Failed to write file C:/Users/ASUS/.dsh/cpu-prof\CPU.20261126.175933.49308.0.001.cpuprofile
+ok
+test_selector_drift_fixture_pauses_queue (test_browser.BrowserFlowTest.test_selector_drift_fixture_pauses_queue) ... EPERM: Failed to write file C:/Users/ASUS/.dsh/cpu-prof\CPU.20261126.175935.46648.0.001.cpuprofile
+ok
+test_success_ui_closure_and_network_guard (test_browser.BrowserFlowTest.test_success_ui_closure_and_network_guard) ... EPERM: Failed to write file C:/Users/ASUS/.dsh/cpu-prof\CPU.20261126.175938.49880.0.001.cpuprofile
+ok
+EPERM: Failed to write file C:/Users/ASUS/.dsh/cpu-prof\CPU.20261126.175926.47348.0.001.cpuprofile
+test_canonicalize_uses_stable_id_and_preserves_original_url (test_core.CoreTest.test_canonicalize_uses_stable_id_and_preserves_original_url) ... ok
+test_captcha_and_selector_drift_pause_queue (test_core.CoreTest.test_captcha_and_selector_drift_pause_queue) ... ok
+test_daily_success_limit_stops_queue (test_core.CoreTest.test_daily_success_limit_stops_queue) ... ok
+test_invalid_state_transition_is_rejected (test_core.CoreTest.test_invalid_state_transition_is_rejected) ... ok
+test_no_receipt_becomes_unknown_and_never_replays (test_core.CoreTest.test_no_receipt_becomes_unknown_and_never_replays) ... ok
+test_pre_submit_network_failure_is_retried_once (test_core.CoreTest.test_pre_submit_network_failure_is_retried_once) ... ok
+test_repeat_requires_unlock_new_evidence_link_and_reconfirmation (test_core.CoreTest.test_repeat_requires_unlock_new_evidence_link_and_reconfirmation) ... ok
+test_restart_recovers_submitting_to_unknown_and_pauses_queue (test_core.CoreTest.test_restart_recovers_submitting_to_unknown_and_pauses_queue) ... ok
+test_second_pre_submit_failure_becomes_failed_without_extra_retry (test_core.CoreTest.test_second_pre_submit_failure_becomes_failed_without_extra_retry) ... ok
+test_submit_interval_uses_injected_clock_and_sleep (test_core.CoreTest.test_submit_interval_uses_injected_clock_and_sleep) ... ok
+test_unrecognized_target_cannot_be_confirmed (test_core.CoreTest.test_unrecognized_target_cannot_be_confirmed) ... ok
+
+----------------------------------------------------------------------
+Ran 16 tests in 15.644s
+
+OK

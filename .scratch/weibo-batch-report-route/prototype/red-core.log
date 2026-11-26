@@ -1,0 +1,19 @@
+test_core (unittest.loader._FailedTest.test_core) ... ERROR
+
+======================================================================
+ERROR: test_core (unittest.loader._FailedTest.test_core)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: test_core
+Traceback (most recent call last):
+  File "C:\Users\ASUS\AppData\Roaming\uv\python\cpython-3.12.15-windows-x86_64-none\Lib\unittest\loader.py", line 137, in loadTestsFromName
+    module = __import__(module_name)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\toolkit\.agents\worktrees\prototype-report-loop\.scratch\weibo-batch-report-route\prototype\tests\test_core.py", line 7, in <module>
+    from core import (
+ModuleNotFoundError: No module named 'core'
+
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+FAILED (errors=1)

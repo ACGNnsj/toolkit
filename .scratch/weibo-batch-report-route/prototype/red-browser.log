@@ -1,0 +1,19 @@
+test_browser (unittest.loader._FailedTest.test_browser) ... ERROR
+
+======================================================================
+ERROR: test_browser (unittest.loader._FailedTest.test_browser)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: test_browser
+Traceback (most recent call last):
+  File "C:\Users\ASUS\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\unittest\loader.py", line 137, in loadTestsFromName
+    module = __import__(module_name)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+  File "D:\toolkit\.agents\worktrees\prototype-report-loop\.scratch\weibo-batch-report-route\prototype\tests\test_browser.py", line 16, in <module>
+    from app import SessionOwner, create_app
+ModuleNotFoundError: No module named 'app'
+
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+FAILED (errors=1)
