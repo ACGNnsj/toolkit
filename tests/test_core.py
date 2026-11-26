@@ -2,9 +2,13 @@ import json
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 import unittest
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +21,53 @@ from weibo_report.core import (
     SQLiteStore,
     canonicalize,
 )
+
+
+@contextmanager
+def delayed_select(needle, after_fetch=None):
+    real_connect = sqlite3.connect
+    fired = False
+
+    class DelayedCursor:
+        def __init__(self, cursor):
+            self.cursor = cursor
+
+        def fetchone(self, *args):
+            nonlocal fired
+            row = self.cursor.fetchone(*args)
+            if after_fetch is not None and not fired:
+                fired = True
+                after_fetch()
+            else:
+                time.sleep(0.1)
+            return row
+
+        def __getattr__(self, name):
+            return getattr(self.cursor, name)
+
+    class DelayedConnection:
+        def __init__(self, conn):
+            object.__setattr__(self, "conn", conn)
+
+        def __setattr__(self, name, value):
+            setattr(self.conn, name, value)
+
+        def __getattr__(self, name):
+            return getattr(self.conn, name)
+
+        def execute(self, sql, *args):
+            cursor = self.conn.execute(sql, *args)
+            if needle in sql:
+                return DelayedCursor(cursor)
+            return cursor
+
+    with patch(
+        "weibo_report.core.sqlite3.connect",
+        side_effect=lambda *args, **kwargs: DelayedConnection(
+            real_connect(*args, **kwargs)
+        ),
+    ):
+        yield
 
 
 class CanonicalizeTest(unittest.TestCase):
@@ -175,6 +226,101 @@ class StoreTestMixin:
 
 
 
+    def test_failed_migration_rolls_back_every_new_schema_object(self):
+        broken = Path(self.temp_dir.name) / "broken.sqlite3"
+        with closing(sqlite3.connect(broken)) as conn:
+            conn.execute("CREATE TABLE tasks (id INTEGER PRIMARY KEY)")
+            conn.commit()
+
+        with self.assertRaises(sqlite3.OperationalError):
+            SQLiteStore(broken)
+
+        with closing(sqlite3.connect(broken)) as conn:
+            names = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            }
+        self.assertEqual(names, {"tasks"})
+
+    def test_concurrent_imports_share_one_task(self):
+        other = SQLiteStore(self.db_path)
+        start = threading.Barrier(2)
+        real_connect = sqlite3.connect
+        url = "https://weibo.com/detail/Concurrent1"
+
+        class DelayedCursor:
+            def __init__(self, cursor):
+                self.cursor = cursor
+
+            def fetchone(self, *args):
+                row = self.cursor.fetchone(*args)
+                time.sleep(0.1)
+                return row
+
+            def __getattr__(self, name):
+                return getattr(self.cursor, name)
+
+        class DelayedConnection:
+            def __init__(self, conn):
+                object.__setattr__(self, "conn", conn)
+
+            def __setattr__(self, name, value):
+                setattr(self.conn, name, value)
+
+            def __getattr__(self, name):
+                return getattr(self.conn, name)
+
+            def execute(self, sql, *args):
+                cursor = self.conn.execute(sql, *args)
+                if "FROM tasks WHERE stable_id = ?" in sql:
+                    return DelayedCursor(cursor)
+                return cursor
+
+        def import_from(store):
+            start.wait(timeout=5)
+            return store.import_task(url).id
+
+        with patch(
+            "weibo_report.core.sqlite3.connect",
+            side_effect=lambda *args, **kwargs: DelayedConnection(
+                real_connect(*args, **kwargs)
+            ),
+        ):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [
+                    pool.submit(import_from, store)
+                    for store in (self.store, other)
+                ]
+                task_ids = [future.result(timeout=15) for future in futures]
+
+        self.assertEqual(task_ids[0], task_ids[1])
+        self.assertEqual(len(self.store.list_tasks()), 1)
+
+    def test_cross_store_confirmation_blocks_a_stale_material_update(self):
+        other = SQLiteStore(self.db_path)
+        task = self.import_task()
+        original_get = self.store._get
+        interleaved = False
+
+        def get_then_confirm(conn, task_id):
+            nonlocal interleaved
+            current = original_get(conn, task_id)
+            if not interleaved:
+                interleaved = True
+                other.confirm(task_id, expected_material_hash=task.material_hash)
+            return current
+
+        with patch.object(self.store, "_get", side_effect=get_then_confirm):
+            with self.assertRaises(MaterialError):
+                self.store.update_material(task.id, explanation="stale overwrite")
+
+        current = self.store.get_task(task.id)
+        self.assertEqual(current.state, "confirmed")
+        self.assertEqual(current.explanation, "initial explanation")
+
+
 class StoreTest(StoreTestMixin, unittest.TestCase):
     pass
 
@@ -207,7 +353,7 @@ class StateMachineTest(unittest.TestCase):
         )
         if state == "pending_review":
             return task
-        task = self.store.confirm(task.id)
+        task = self.store.confirm(task.id, expected_material_hash=task.material_hash)
         if state == "confirmed":
             return task
         task = self.store.transition(task.id, "confirmed", "submitting")
@@ -219,22 +365,69 @@ class StateMachineTest(unittest.TestCase):
     def test_confirm_requires_identity_and_complete_material(self):
         unrecognized = self.import_task("https://example.com/detail/AbC123xyz?unique=confirm")
         with self.assertRaises(MaterialError):
-            self.store.confirm(unrecognized.id)
+            self.store.confirm(unrecognized.id, expected_material_hash=unrecognized.material_hash)
         with self.assertRaises(MaterialError):
-            self.store.transition(unrecognized.id, "pending_review", "confirmed")
+            self.store.transition(
+                unrecognized.id,
+                "pending_review",
+                "confirmed",
+                expected_material_hash=unrecognized.material_hash,
+            )
 
         incomplete = self.store.import_task(
             "https://weibo.com/detail/Incomplete1",
             report_type="spam",
         )
         with self.assertRaises(MaterialError):
-            self.store.confirm(incomplete.id)
+            self.store.confirm(incomplete.id, expected_material_hash=incomplete.material_hash)
 
         complete = self.task_in_state("pending_review")
-        confirmed = self.store.confirm(complete.id)
+        confirmed = self.store.confirm(complete.id, expected_material_hash=complete.material_hash)
         self.assertEqual(confirmed.state, "confirmed")
         with self.assertRaises(MaterialError):
             self.store.update_material(confirmed.id, explanation="too late")
+
+    def test_confirmation_is_bound_to_the_reviewed_material(self):
+        task = self.import_task()
+        changed = self.store.update_material(task.id, explanation="version 2")
+
+        with self.assertRaises(MaterialError):
+            self.store.confirm(task.id, expected_material_hash=task.material_hash)
+        with self.assertRaises(MaterialError):
+            self.store.transition(
+                task.id,
+                "pending_review",
+                "confirmed",
+                expected_material_hash=task.material_hash,
+            )
+        self.assertEqual(self.store.get_task(task.id).state, "pending_review")
+        confirmed = self.store.confirm(
+            task.id,
+            expected_material_hash=changed.material_hash,
+        )
+        self.assertEqual(confirmed.state, "confirmed")
+
+    def test_cross_store_material_change_invalidates_an_inflight_confirmation(self):
+        other = SQLiteStore(self.db_path)
+        task = self.import_task()
+        original_get = self.store._get
+        interleaved = False
+
+        def get_then_change(conn, task_id):
+            nonlocal interleaved
+            current = original_get(conn, task_id)
+            if not interleaved:
+                interleaved = True
+                other.update_material(task_id, explanation="version 2")
+            return current
+
+        with patch.object(self.store, "_get", side_effect=get_then_change):
+            with self.assertRaises(MaterialError):
+                self.store.confirm(task.id, expected_material_hash=task.material_hash)
+
+        current = self.store.get_task(task.id)
+        self.assertEqual(current.state, "pending_review")
+        self.assertEqual(current.explanation, "version 2")
 
     def test_every_legal_transition(self):
         submitted = self.task_in_state("submitted")
@@ -278,6 +471,51 @@ class StateMachineTest(unittest.TestCase):
         with self.assertRaises(InvalidTransition):
             self.store.transition(submitting.id, "confirmed", "submitting")
 
+    def test_pause_during_transition_cannot_be_bypassed(self):
+        other = SQLiteStore(self.db_path)
+        task = self.task_in_state("confirmed")
+
+        with delayed_select(
+            "SELECT paused FROM queue WHERE id = 1",
+            after_fetch=lambda: other.set_paused(True, "human pause"),
+        ):
+            with self.assertRaises(InvalidTransition):
+                self.store.transition(task.id, "confirmed", "submitting")
+
+        self.assertEqual(self.store.get_task(task.id).state, "confirmed")
+        self.assertTrue(self.store.queue_paused())
+
+    def test_result_fields_cannot_contradict_the_destination_state(self):
+        pending = self.task_in_state("pending_review")
+        with self.assertRaises(MaterialError):
+            self.store.transition(
+                pending.id,
+                "pending_review",
+                "confirmed",
+                expected_material_hash=pending.material_hash,
+                receipt_id="premature-receipt",
+            )
+
+        confirmed = self.task_in_state("confirmed")
+        with self.assertRaises(MaterialError):
+            self.store.transition(
+                confirmed.id,
+                "confirmed",
+                "submitting",
+                error_code="premature-error",
+            )
+
+        for destination, fields in [
+            ("failed", {"receipt_id": "not-a-failure-receipt"}),
+            ("unknown", {"receipt_id": "unknown-cannot-have-receipt"}),
+            ("submitted", {"receipt_id": "receipt-1", "error_code": "failed"}),
+        ]:
+            with self.subTest(destination=destination):
+                task = self.task_in_state("submitting")
+                with self.assertRaises(MaterialError):
+                    self.store.transition(task.id, "submitting", destination, **fields)
+                self.assertEqual(self.store.get_task(task.id).state, "submitting")
+
     def test_queue_pause_resume_and_terminal_tasks_are_not_replayed(self):
         failed = self.task_in_state("failed")
         unknown = self.task_in_state("unknown")
@@ -313,11 +551,26 @@ class StateMachineTest(unittest.TestCase):
         reviewed = self.store.review_unknown(recovered.id, "checked the site manually")
         self.assertIsNotNone(reviewed.unknown_reviewed_at)
         self.assertEqual(reviewed.state, "unknown")
+        review_events = [
+            event
+            for event in self.store.list_events(recovered.id)
+            if event["event_type"] == "unknown_reviewed"
+        ]
+        self.assertEqual(
+            review_events[0]["details"]["note"],
+            "checked the site manually",
+        )
 
         self.store.set_paused(False, "recovery reviewed")
         self.assertEqual(self.store.next_confirmed().id, confirmed.id)
         with self.assertRaises(InvalidTransition):
             self.store.review_unknown(confirmed.id, "not unknown")
+
+    def test_empty_startup_recovery_still_pauses_the_queue(self):
+        self.assertFalse(self.store.queue_paused())
+        self.assertEqual(self.store.recover(), 0)
+        self.assertTrue(self.store.queue_paused())
+        self.assertIsNone(self.store.next_confirmed())
 
 
     def repeat_kwargs(self, **overrides):
@@ -377,16 +630,21 @@ class StateMachineTest(unittest.TestCase):
         self.assertEqual(new.stable_id, old.stable_id)
         self.assertNotEqual(new.material_hash, old.material_hash)
         self.assertIsNone(self.store.next_confirmed())
-        self.assertIn(
-            "repeat_unlocked",
-            [event["event_type"] for event in self.store.list_events(old.id)],
-        )
+        unlock_events = [
+            event for event in self.store.list_events(old.id)
+            if event["event_type"] == "repeat_unlocked"
+        ]
+        self.assertEqual(unlock_events[0]["details"]["reason"], new.unlock_reason)
+        self.assertIs(unlock_events[0]["details"]["approved"], True)
         self.assertIn(
             "repeat_created",
             [event["event_type"] for event in self.store.list_events(new.id)],
         )
 
-        self.assertEqual(self.store.confirm(new.id).state, "confirmed")
+        self.assertEqual(
+            self.store.confirm(new.id, expected_material_hash=new.material_hash).state,
+            "confirmed",
+        )
         duplicate = self.store.import_task(old.original_url)
         self.assertEqual(duplicate.id, new.id)
 
@@ -409,6 +667,62 @@ class StateMachineTest(unittest.TestCase):
                 old.id,
                 **self.repeat_kwargs(evidence="another new evidence"),
             )
+
+    def test_repeat_evidence_must_be_new_across_the_whole_chain(self):
+        first = self.task_in_state("submitted")
+        second = self.store.unlock_repeat(
+            first.id,
+            **self.repeat_kwargs(evidence="second evidence"),
+        )
+        second = self.store.confirm(
+            second.id,
+            expected_material_hash=second.material_hash,
+        )
+        second = self.store.transition(second.id, "confirmed", "submitting")
+        second = self.store.transition(
+            second.id,
+            "submitting",
+            "submitted",
+            receipt_id="receipt-2",
+        )
+
+        with self.assertRaises(RepeatUnlockError):
+            self.store.unlock_repeat(
+                second.id,
+                **self.repeat_kwargs(evidence="complete evidence"),
+            )
+        third = self.store.unlock_repeat(
+            second.id,
+            **self.repeat_kwargs(evidence="third evidence"),
+        )
+        self.assertEqual(third.previous_task_id, second.id)
+
+    def test_concurrent_repeat_unlock_creates_only_one_child(self):
+        other = SQLiteStore(self.db_path)
+        old = self.task_in_state("submitted")
+        start = threading.Barrier(2)
+
+        def unlock_from(store):
+            start.wait(timeout=5)
+            try:
+                return store.unlock_repeat(old.id, **self.repeat_kwargs()).id
+            except RepeatUnlockError:
+                return None
+
+        with delayed_select("FROM tasks WHERE previous_task_id = ?"):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [
+                    pool.submit(unlock_from, store)
+                    for store in (self.store, other)
+                ]
+                child_ids = [future.result(timeout=15) for future in futures]
+
+        self.assertEqual(sum(child_id is not None for child_id in child_ids), 1)
+        children = [
+            task for task in self.store.list_tasks()
+            if task.previous_task_id == old.id
+        ]
+        self.assertEqual(len(children), 1)
 
 
 if __name__ == "__main__":

@@ -128,7 +128,7 @@ CREATE TABLE IF NOT EXISTS tasks (
 );
 CREATE INDEX IF NOT EXISTS tasks_state_idx ON tasks(state);
 CREATE INDEX IF NOT EXISTS tasks_stable_id_idx ON tasks(stable_id);
-CREATE INDEX IF NOT EXISTS tasks_previous_idx ON tasks(previous_task_id);
+CREATE UNIQUE INDEX IF NOT EXISTS tasks_previous_unique_idx ON tasks(previous_task_id) WHERE previous_task_id IS NOT NULL;
 CREATE TABLE IF NOT EXISTS submission_attempts (
     id INTEGER PRIMARY KEY,
     task_id INTEGER NOT NULL REFERENCES tasks(id),
@@ -178,11 +178,13 @@ class SQLiteStore:
         self.migrate()
 
     @contextmanager
-    def _connection(self):
+    def _connection(self, *, immediate=False):
         conn = sqlite3.connect(self.db_path, timeout=10)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON")
         try:
+            if immediate:
+                conn.execute("BEGIN IMMEDIATE")
             yield conn
             conn.commit()
         except Exception:
@@ -192,8 +194,15 @@ class SQLiteStore:
             conn.close()
 
     def migrate(self):
-        with self._lock, self._connection() as conn:
-            conn.executescript(SCHEMA_V1)
+        with self._lock, self._connection(immediate=True) as conn:
+            statement = ""
+            for line in SCHEMA_V1.splitlines(keepends=True):
+                statement += line
+                if sqlite3.complete_statement(statement):
+                    conn.execute(statement)
+                    statement = ""
+            if statement.strip():
+                raise RuntimeError("incomplete schema statement")
             conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(1, ?)",
                 (self.clock(),),
@@ -232,7 +241,7 @@ class SQLiteStore:
         explanation = explanation.strip()
         evidence = evidence.strip()
         target = canonicalize(original_url)
-        with self._lock, self._connection() as conn:
+        with self._lock, self._connection(immediate=True) as conn:
             if target:
                 row = conn.execute(
                     "SELECT * FROM tasks WHERE stable_id = ? ORDER BY id DESC LIMIT 1",
@@ -297,11 +306,17 @@ class SQLiteStore:
             digest = material_hash(**values)
             if digest == task.material_hash:
                 return task
-            conn.execute(
+            cursor = conn.execute(
                 """UPDATE tasks SET report_type = ?, explanation = ?, evidence = ?,
-                   material_hash = ?, updated_at = ? WHERE id = ?""",
-                (*values.values(), digest, self.clock(), task_id),
+                   material_hash = ?, updated_at = ?
+                   WHERE id = ? AND state = 'pending_review' AND material_hash = ?""",
+                (*values.values(), digest, self.clock(), task_id, task.material_hash),
             )
+            if cursor.rowcount != 1:
+                current = self._get(conn, task_id)
+                if current.state != "pending_review":
+                    raise MaterialError("material can only change in pending_review")
+                raise DomainError("material changed concurrently")
             self._event(conn, task_id, "material_updated", {"material_hash": digest})
             return self._get(conn, task_id)
 
@@ -325,7 +340,15 @@ class SQLiteStore:
             for row in rows
         ]
 
-    def _change_state(self, conn, task: Task, new_state: str, **fields) -> Task:
+    def _change_state(
+        self,
+        conn,
+        task: Task,
+        new_state: str,
+        *,
+        expected_material_hash=None,
+        **fields,
+    ) -> Task:
         legal = {
             ("pending_review", "confirmed"),
             ("confirmed", "submitting"),
@@ -340,12 +363,24 @@ class SQLiteStore:
                 raise MaterialError("a reliable stable_id is required")
             if not all([task.report_type, task.explanation, task.evidence]):
                 raise MaterialError("report_type, explanation and evidence are required")
+            if expected_material_hash != task.material_hash:
+                raise MaterialError("confirmation must reference the reviewed material_hash")
         if (task.state, new_state) == ("confirmed", "submitting"):
             paused = bool(conn.execute("SELECT paused FROM queue WHERE id = 1").fetchone()[0])
             if paused:
                 raise InvalidTransition("queue is paused")
-        if new_state == "submitted" and not str(fields.get("receipt_id") or "").strip():
-            raise MaterialError("submitted requires a receipt_id")
+        receipt_id = str(fields.get("receipt_id") or "").strip()
+        error_code = str(fields.get("error_code") or "").strip()
+        if new_state == "submitted":
+            if not receipt_id:
+                raise MaterialError("submitted requires a receipt_id")
+            if error_code:
+                raise MaterialError("submitted cannot carry an error_code")
+        elif new_state in {"failed", "unknown"}:
+            if receipt_id:
+                raise MaterialError("failed/unknown cannot carry a receipt_id")
+        elif receipt_id or error_code:
+            raise MaterialError("receipt_id/error_code are only valid at a terminal transition")
 
         allowed = {"receipt_id", "error_code", "evidence_image"}
         unknown_fields = set(fields) - allowed
@@ -361,11 +396,26 @@ class SQLiteStore:
             assignments.append("submitted_at = ?")
             values.append(now)
         values.extend([task.id, task.state])
+        conditions = ["id = ?", "state = ?"]
+        if (task.state, new_state) == ("pending_review", "confirmed"):
+            conditions.append("material_hash = ?")
+            values.append(task.material_hash)
+        if (task.state, new_state) == ("confirmed", "submitting"):
+            conditions.append("EXISTS (SELECT 1 FROM queue WHERE id = 1 AND paused = 0)")
         cursor = conn.execute(
-            f"UPDATE tasks SET {', '.join(assignments)} WHERE id = ? AND state = ?",
+            f"UPDATE tasks SET {', '.join(assignments)} WHERE {' AND '.join(conditions)}",
             values,
         )
         if cursor.rowcount != 1:
+            current = self._get(conn, task.id)
+            if current.material_hash != task.material_hash:
+                raise MaterialError("material changed before confirmation")
+            if (task.state, new_state) == ("confirmed", "submitting"):
+                paused = bool(
+                    conn.execute("SELECT paused FROM queue WHERE id = 1").fetchone()[0]
+                )
+                if paused:
+                    raise InvalidTransition("queue is paused")
             raise InvalidTransition("task state changed concurrently")
         self._event(
             conn,
@@ -375,21 +425,40 @@ class SQLiteStore:
         )
         return self._get(conn, task.id)
 
-    def confirm(self, task_id: int) -> Task:
+    def confirm(self, task_id: int, *, expected_material_hash: str) -> Task:
         with self._lock, self._connection() as conn:
             task = self._get(conn, task_id)
             if task.state != "pending_review":
                 raise InvalidTransition("only pending_review can be confirmed")
-            return self._change_state(conn, task, "confirmed")
+            return self._change_state(
+                conn,
+                task,
+                "confirmed",
+                expected_material_hash=expected_material_hash,
+            )
 
-    def transition(self, task_id: int, expected_state: str, new_state: str, **fields) -> Task:
+    def transition(
+        self,
+        task_id: int,
+        expected_state: str,
+        new_state: str,
+        *,
+        expected_material_hash=None,
+        **fields,
+    ) -> Task:
         with self._lock, self._connection() as conn:
             task = self._get(conn, task_id)
             if task.state != expected_state:
                 raise InvalidTransition(
                     f"expected {expected_state}, actual state is {task.state}"
                 )
-            return self._change_state(conn, task, new_state, **fields)
+            return self._change_state(
+                conn,
+                task,
+                new_state,
+                expected_material_hash=expected_material_hash,
+                **fields,
+            )
 
     def _set_paused(self, conn, paused: bool, reason: str = "") -> bool:
         current = bool(conn.execute("SELECT paused FROM queue WHERE id = 1").fetchone()[0])
@@ -433,12 +502,12 @@ class SQLiteStore:
             for task_id in ids:
                 task = self._get(conn, task_id)
                 self._change_state(conn, task, "unknown", error_code="interrupted")
-            if ids:
-                self._set_paused(conn, True, "interrupted submissions require review")
+            self._set_paused(conn, True, "startup recovery requires explicit resume")
             return len(ids)
 
     def review_unknown(self, task_id: int, note: str) -> Task:
-        if not note.strip():
+        note = note.strip()
+        if not note:
             raise MaterialError("a manual review note is required")
         with self._lock, self._connection() as conn:
             task = self._get(conn, task_id)
@@ -449,7 +518,7 @@ class SQLiteStore:
                 "UPDATE tasks SET unknown_reviewed_at = ?, updated_at = ? WHERE id = ?",
                 (now, now, task_id),
             )
-            self._event(conn, task_id, "unknown_reviewed")
+            self._event(conn, task_id, "unknown_reviewed", {"note": note})
             return self._get(conn, task_id)
 
     def unlock_repeat(
@@ -474,46 +543,70 @@ class SQLiteStore:
             raise RepeatUnlockError("new evidence is required")
         digest = material_hash(report_type, explanation, evidence)
 
-        with self._lock, self._connection() as conn:
+        with self._lock, self._connection(immediate=True) as conn:
             old = self._get(conn, task_id)
             if old.state not in {"submitted", "failed", "unknown"}:
                 raise RepeatUnlockError("only a terminal task can be unlocked")
             if old.state == "unknown" and old.unknown_reviewed_at is None:
                 raise RepeatUnlockError("unknown outcome requires manual review first")
-            if evidence == old.evidence:
-                raise RepeatUnlockError("repeat evidence must differ from the old task")
             existing = conn.execute(
                 "SELECT id FROM tasks WHERE previous_task_id = ? LIMIT 1",
                 (task_id,),
             ).fetchone()
             if existing is not None:
                 raise RepeatUnlockError("this task has already been unlocked")
-            if digest == old.material_hash:
-                raise RepeatUnlockError("repeat material must differ from the old task")
+            history = conn.execute(
+                """WITH RECURSIVE ancestors(
+                    id, evidence, material_hash, previous_task_id
+                ) AS (
+                    SELECT id, evidence, material_hash, previous_task_id
+                    FROM tasks WHERE id = ?
+                    UNION
+                    SELECT t.id, t.evidence, t.material_hash, t.previous_task_id
+                    FROM tasks t
+                    JOIN ancestors a ON t.id = a.previous_task_id
+                )
+                SELECT evidence, material_hash FROM ancestors""",
+                (task_id,),
+            ).fetchall()
+            if any(evidence == row["evidence"] for row in history):
+                raise RepeatUnlockError("repeat evidence must be new across the task chain")
+            if any(digest == row["material_hash"] for row in history):
+                raise RepeatUnlockError("repeat material must be new across the task chain")
 
             now = self.clock()
-            cursor = conn.execute(
-                """INSERT INTO tasks(
-                    original_url, stable_id, canonical_url, report_type,
-                    explanation, evidence, material_hash, state, previous_task_id,
-                    unlock_reason, created_at, updated_at
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, 'pending_review', ?, ?, ?, ?)""",
-                (
-                    old.original_url,
-                    old.stable_id,
-                    old.canonical_url,
-                    report_type,
-                    explanation,
-                    evidence,
-                    digest,
-                    old.id,
-                    reason,
-                    now,
-                    now,
-                ),
-            )
+            try:
+                cursor = conn.execute(
+                    """INSERT INTO tasks(
+                        original_url, stable_id, canonical_url, report_type,
+                        explanation, evidence, material_hash, state, previous_task_id,
+                        unlock_reason, created_at, updated_at
+                    ) VALUES(?, ?, ?, ?, ?, ?, ?, 'pending_review', ?, ?, ?, ?)""",
+                    (
+                        old.original_url,
+                        old.stable_id,
+                        old.canonical_url,
+                        report_type,
+                        explanation,
+                        evidence,
+                        digest,
+                        old.id,
+                        reason,
+                        now,
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                if "tasks.previous_task_id" in str(exc):
+                    raise RepeatUnlockError("this task has already been unlocked") from exc
+                raise
             new_id = cursor.lastrowid
-            self._event(conn, old.id, "repeat_unlocked", {"new_task_id": new_id})
+            self._event(
+                conn,
+                old.id,
+                "repeat_unlocked",
+                {"new_task_id": new_id, "reason": reason, "approved": approved},
+            )
             self._event(
                 conn,
                 new_id,
