@@ -276,6 +276,7 @@ class ReportServiceTest(unittest.TestCase):
         first = self.confirmed_task(service, "AbC123")
         second = self.confirmed_task(service, "XyZ789")
         self.run_coro(service.execute_current(first.id))
+        self.assertTrue(store.queue_paused())
         with self.assertRaises(DailyLimitReached):
             self.run_coro(service.execute_current(second.id))
         self.assertTrue(store.queue_paused())

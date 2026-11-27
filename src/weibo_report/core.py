@@ -6,7 +6,7 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -507,11 +507,54 @@ class SQLiteStore:
         with self._connection() as conn:
             return bool(conn.execute("SELECT paused FROM queue WHERE id = 1").fetchone()[0])
 
-    def record_click(self, timestamp: str) -> None:
-        with self._lock, self._connection() as conn:
+    def begin_attempt(self, task_id: int) -> int:
+        with self._lock, self._connection(immediate=True) as conn:
+            attempt_no = conn.execute(
+                "SELECT COALESCE(MAX(attempt_no), 0) + 1 "
+                "FROM submission_attempts WHERE task_id = ?",
+                (task_id,),
+            ).fetchone()[0]
+            cursor = conn.execute(
+                "INSERT INTO submission_attempts(task_id, attempt_no, started_at) "
+                "VALUES(?, ?, ?)",
+                (task_id, attempt_no, self.clock()),
+            )
+            return cursor.lastrowid
+
+    def record_click(self, attempt_id: int, timestamp: str) -> None:
+        # Dedicated transaction: return means clicked_at is durable before browser click.
+        with self._lock, self._connection(immediate=True) as conn:
+            cursor = conn.execute(
+                "UPDATE submission_attempts SET clicked_at = ? WHERE id = ?",
+                (timestamp, attempt_id),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("unknown submission attempt")
             conn.execute(
                 "UPDATE queue SET last_submit_at = ? WHERE id = 1", (timestamp,)
             )
+
+    def finish_attempt(self, attempt_id: int, result: SubmissionResult) -> None:
+        with self._lock, self._connection() as conn:
+            conn.execute(
+                "UPDATE submission_attempts SET finished_at = ?, outcome = ?, "
+                "error_code = ?, evidence_path = ? WHERE id = ?",
+                (
+                    self.clock(),
+                    result.outcome,
+                    result.error_code,
+                    result.evidence_image,
+                    attempt_id,
+                ),
+            )
+
+    def list_attempts(self, task_id: int) -> list[dict]:
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM submission_attempts WHERE task_id = ? ORDER BY attempt_no",
+                (task_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
 
     def last_submit_at(self) -> str | None:
         with self._connection() as conn:
@@ -519,12 +562,14 @@ class SQLiteStore:
                 "SELECT last_submit_at FROM queue WHERE id = 1"
             ).fetchone()[0]
 
-    def successful_on(self, day: str) -> int:
+    def successful_between(self, start_at: str, end_at: str) -> int:
         with self._connection() as conn:
             return conn.execute(
                 """SELECT COUNT(*) FROM tasks
-                   WHERE state = 'submitted' AND substr(submitted_at, 1, 10) = ?""",
-                (day,),
+                   WHERE state = 'submitted'
+                   AND julianday(submitted_at) >= julianday(?)
+                   AND julianday(submitted_at) < julianday(?)""",
+                (start_at, end_at),
             ).fetchone()[0]
 
     def next_confirmed(self) -> Task | None:
@@ -538,7 +583,7 @@ class SQLiteStore:
             return Task(**dict(row)) if row is not None else None
 
     def recover(self) -> int:
-        with self._lock, self._connection() as conn:
+        with self._lock, self._connection(immediate=True) as conn:
             ids = [
                 row[0]
                 for row in conn.execute(
@@ -548,6 +593,12 @@ class SQLiteStore:
             for task_id in ids:
                 task = self._get(conn, task_id)
                 self._change_state(conn, task, "unknown", error_code="interrupted")
+            recovered_at = self.clock()
+            conn.execute(
+                "UPDATE submission_attempts SET finished_at = ?, outcome = 'unknown', "
+                "error_code = 'interrupted' WHERE finished_at IS NULL",
+                (recovered_at,),
+            )
             self._set_paused(conn, True, "startup recovery requires explicit resume")
             return len(ids)
 
@@ -677,6 +728,7 @@ class ReportService:
         sleep=asyncio.sleep,
         interval_seconds=60,
         daily_limit=100,
+        local_timezone=None,
     ):
         self.store = store
         self.submitter = submitter
@@ -686,8 +738,16 @@ class ReportService:
         self.sleep = sleep
         self.interval_seconds = interval_seconds
         self.daily_limit = daily_limit
+        self.local_timezone = local_timezone or datetime.now().astimezone().tzinfo
         self._worker_lock = asyncio.Lock()
         self.store.recover()
+
+    def _local_day_bounds(self, moment: datetime) -> tuple[str, str]:
+        local = moment.astimezone(self.local_timezone)
+        start = datetime.combine(
+            local.date(), datetime.min.time(), tzinfo=self.local_timezone
+        )
+        return start.isoformat(), (start + timedelta(days=1)).isoformat()
 
     def import_urls(self, urls) -> list[Task]:
         if isinstance(urls, str):
@@ -737,12 +797,13 @@ class ReportService:
 
     async def execute_current(self, task_id: int | None = None) -> Task:
         async with self._worker_lock:
+            now = self.clock()
+            start_at, end_at = self._local_day_bounds(now)
+            if self.store.successful_between(start_at, end_at) >= self.daily_limit:
+                self.store.set_paused(True, "daily_limit")
+                raise DailyLimitReached("daily successful submission limit reached")
             if self.store.queue_paused():
                 raise QueuePaused("queue is paused")
-            now = self.clock()
-            if self.store.successful_on(now.date().isoformat()) >= self.daily_limit:
-                self.store.set_paused(True)
-                raise DailyLimitReached("daily successful submission limit reached")
             task = (
                 self.store.get_task(task_id)
                 if task_id is not None
@@ -760,22 +821,59 @@ class ReportService:
                     await self.sleep(remaining)
             self.store.transition(task.id, "confirmed", "submitting")
 
-            def on_click():
-                self.store.record_click(self.clock().isoformat())
-
             result = None
             for attempt in range(2):
+                attempt_id = None
+                clicked_at = None
+
+                def record_click():
+                    nonlocal clicked_at
+                    timestamp = self.clock().isoformat()
+                    self.store.record_click(attempt_id, timestamp)
+                    clicked_at = timestamp
+
                 try:
+                    attempt_id = self.store.begin_attempt(task.id)
                     result = await self.submitter.submit(
-                        task, self.artifact_dir, on_click
+                        task, self.artifact_dir, record_click
                     )
                     break
                 except PreSubmitError:
-                    if attempt == 1:
+                    if clicked_at is not None:
+                        result = SubmissionResult(
+                            "unknown", error_code="post_submit_error"
+                        )
+                        break
+                    if attempt == 0:
+                        self.store.finish_attempt(
+                            attempt_id,
+                            SubmissionResult("failed", error_code="pre_submit_error"),
+                        )
+                    else:
                         result = SubmissionResult(
                             "failed", error_code="pre_submit_error"
                         )
+                except sqlite3.Error:
+                    result = (
+                        SubmissionResult("unknown", error_code="post_submit_error")
+                        if clicked_at is not None
+                        else SubmissionResult(
+                            "failed", error_code="click_audit_error", pause=True
+                        )
+                    )
+                    break
+                except Exception:
+                    result = (
+                        SubmissionResult("unknown", error_code="post_submit_error")
+                        if clicked_at is not None
+                        else SubmissionResult(
+                            "failed", error_code="unexpected_error", pause=True
+                        )
+                    )
+                    break
             assert result is not None
+            if attempt_id is not None:
+                self.store.finish_attempt(attempt_id, result)
             completed = self.store.transition(
                 task.id,
                 "submitting",
@@ -785,5 +883,12 @@ class ReportService:
                 evidence_image=result.evidence_image,
             )
             if result.pause:
-                self.store.set_paused(True)
+                self.store.set_paused(True, result.error_code or "submission result")
+            if result.outcome == "submitted":
+                receipt_start, receipt_end = self._local_day_bounds(self.clock())
+                if (
+                    self.store.successful_between(receipt_start, receipt_end)
+                    >= self.daily_limit
+                ):
+                    self.store.set_paused(True, "daily_limit")
             return completed

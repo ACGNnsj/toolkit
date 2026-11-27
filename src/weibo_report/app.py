@@ -1,5 +1,7 @@
 import csv
 import os
+import re
+from datetime import datetime
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from io import StringIO
@@ -30,6 +32,27 @@ SCENARIOS = {
     "unclickable",
 }
 URL_HEADERS = {"url", "original_url", "链接", "微博链接"}
+
+
+def redact_sensitive(value):
+    cleaned = str(value)
+    for pattern in (
+        r"(?i)(cookie\s*:\s*)[^\r\n]+",
+        r"(?i)(authorization\s*:\s*)[^\r\n]+",
+        r"(?i)(password\s*=\s*)[^\s&]+",
+    ):
+        cleaned = re.sub(pattern, lambda match: match.group(1) + "[REDACTED]", cleaned)
+    return cleaned
+
+
+def configured_timezone():
+    value = os.environ.get("WEIBO_TIMEZONE")
+    if not value:
+        return None
+    try:
+        return datetime.strptime(value, "%z").tzinfo
+    except ValueError as error:
+        raise ValueError("WEIBO_TIMEZONE must be a UTC offset such as +08:00") from error
 
 
 def required_task_id(body):
@@ -169,10 +192,10 @@ class SessionOwner:
                     "failed", error_code="selector_drift", pause=True, evidence_image=image
                 )
 
-            # From the click invocation onward, an ambiguous error is never retryable.
+            # Commit clicked_at first; only a successful callback permits the click invocation.
+            on_click()
             clicked = True
             self.click_count += 1
-            on_click()
             await button.click(no_wait_after=True)
             try:
                 await page.locator("#receipt").wait_for(
@@ -194,7 +217,7 @@ class SessionOwner:
                 return SubmissionResult(
                     "unknown", error_code="post_submit_error", evidence_image=image
                 )
-            raise PreSubmitError(str(error)) from error
+            raise PreSubmitError(redact_sensitive(str(error))) from error
 
     async def close(self):
         if self._context is not None:
@@ -219,6 +242,7 @@ def create_app(service=None, owner=None):
             SQLiteStore(data_dir / "report.sqlite3"),
             owner,
             artifact_dir=data_dir / "artifacts",
+            local_timezone=configured_timezone(),
         )
 
     @asynccontextmanager
@@ -248,7 +272,7 @@ def create_app(service=None, owner=None):
 
     @app.exception_handler(DomainError)
     async def domain_error(_, error):
-        return JSONResponse(status_code=409, content={"detail": str(error)})
+        return JSONResponse(status_code=409, content={"detail": redact_sensitive(str(error))})
 
     @app.get("/api/health")
     async def health():
