@@ -55,8 +55,14 @@ def configured_timezone():
         raise ValueError("WEIBO_TIMEZONE must be a UTC offset such as +08:00") from error
 
 
+def required_object(body):
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="request body must be a JSON object")
+    return body
+
+
 def required_task_id(body):
-    value = body.get("task_id") if isinstance(body, dict) else None
+    value = required_object(body).get("task_id")
     if type(value) is not int or value <= 0:
         raise HTTPException(status_code=400, detail="task_id must be a positive integer")
     return value
@@ -128,7 +134,8 @@ class SessionOwner:
             return self._page
         if self._context is None:
             self.profile_dir.mkdir(parents=True, exist_ok=True)
-            self._playwright = await async_playwright().start()
+            if self._playwright is None:
+                self._playwright = await async_playwright().start()
             kwargs = {
                 "user_data_dir": str(self.profile_dir),
                 "headless": self.headless,
@@ -137,9 +144,13 @@ class SessionOwner:
             }
             if self.executable_path:
                 kwargs["executable_path"] = self.executable_path
-            self._context = await self._playwright.chromium.launch_persistent_context(**kwargs)
-            await self._context.route("**/*", self._network_guard)
-            self._context.set_default_timeout(5000)
+            try:
+                self._context = await self._playwright.chromium.launch_persistent_context(**kwargs)
+                await self._context.route("**/*", self._network_guard)
+                self._context.set_default_timeout(5000)
+            except Exception:
+                await self.close()
+                raise
         self._page = self._context.pages[0] if self._context.pages else await self._context.new_page()
         return self._page
 
@@ -294,6 +305,7 @@ def create_app(service=None, owner=None):
 
     @app.post("/api/import")
     async def import_urls(body=Body(...)):
+        body = required_object(body)
         tasks = service.import_urls(parse_urls(body.get("urls", "")))
         return {"tasks": [asdict(task) for task in tasks]}
 
@@ -322,6 +334,7 @@ def create_app(service=None, owner=None):
 
     @app.post("/api/pause")
     async def pause(body=Body(...)):
+        body = required_object(body)
         paused = body.get("paused", True)
         if not isinstance(paused, bool):
             raise DomainError("paused must be a boolean")

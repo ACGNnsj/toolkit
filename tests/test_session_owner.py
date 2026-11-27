@@ -2,7 +2,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -118,6 +118,37 @@ class SessionOwnerFaultTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.error_code, "pre_submit_error")
         self.assertEqual(self.owner.call_count, 2)
         self.assertEqual(self.owner.click_count, 0)
+
+    async def test_failed_browser_launch_stops_each_playwright_before_retry(self):
+        runtimes = []
+
+        class FailingChromium:
+            async def launch_persistent_context(self, **_):
+                raise PlaywrightError("browser launch failed")
+
+        class FakePlaywright:
+            def __init__(self):
+                self.chromium = FailingChromium()
+                self.stop_count = 0
+
+            async def stop(self):
+                self.stop_count += 1
+
+        class FakeManager:
+            async def start(self):
+                runtime = FakePlaywright()
+                runtimes.append(runtime)
+                return runtime
+
+        with patch("weibo_report.app.async_playwright", side_effect=lambda: FakeManager()):
+            result = await self.service.execute_current(self.task.id)
+        await self.owner.close()
+
+        self.assertEqual(result.state, "failed")
+        self.assertEqual(result.error_code, "pre_submit_error")
+        self.assertEqual(self.owner.call_count, 2)
+        self.assertEqual(len(runtimes), 2)
+        self.assertEqual([runtime.stop_count for runtime in runtimes], [1, 1])
 
     async def test_click_timeout_before_observed_dispatch_is_unknown_and_never_replayed(self):
         page = FakePage(click_error=PlaywrightTimeoutError("click actionability timeout"))

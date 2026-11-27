@@ -205,6 +205,16 @@ class ApiTest(unittest.TestCase):
             b"local fixture evidence",
         )
 
+    def test_non_object_json_bodies_return_400(self):
+        self.start_app()
+        for endpoint in ("/api/import", "/api/pause"):
+            for body in ([], "text", 1):
+                with self.subTest(endpoint=endpoint, body=body):
+                    status, result = self.post(endpoint, body)
+                    self.assertEqual(status, 400, result)
+            status, _ = self.post(endpoint, None)
+            self.assertEqual(status, 422)
+
     def test_unknown_requires_review_then_unlock_and_reconfirmation(self):
         self.start_app([
             SubmissionResult("unknown", error_code="no_receipt"),

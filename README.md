@@ -93,7 +93,7 @@ fixture 还包含 https://example.invalid/must-be-blocked.png，用于验证外�
 
 测试使用标准库 unittest，并实际启动、请求和关闭 loopback uvicorn 与真实 Chromium，不需要额外测试框架或真实网络目标。受限环境若出现 playwright-artifacts EPERM，可将 TEMP 和 TMP 指向仓库内的 artifacts/test-tmp 后重跑。
 
-2026-11-27 验证：76 项测试通过，Chromium 149.0.7827.55；除完整 UI 闭环外，还覆盖点击调用异常防重放、启动失败、不可操作控件、严格任务 ID、UTF-8 BOM、每任务独立重试、相对证据路径、点击审计失败、跨午夜限额、真实强杀恢复、第二进程零副作用和敏感错误脱敏。重试由已提交的 clicked_at 决定，日限由 SQLite julianday 统一时间坐标后计算。
+2026-11-27 验证：78 项测试通过，Chromium 149.0.7827.55；除完整 UI 闭环外，还覆盖点击调用异常防重放、浏览器启动失败资源清理、非对象请求体校验、不可操作控件、严格任务 ID、UTF-8 BOM、每任务独立重试、相对证据路径、点击审计失败、跨午夜限额、真实强杀恢复、第二进程零副作用和敏感错误脱敏。重试由已提交的 clicked_at 决定，日限由 SQLite julianday 统一时间坐标后计算。
 
 UI 冒烟截图：[P2 成功闭环](docs/evidence/p2-ui-success.png)。
 
