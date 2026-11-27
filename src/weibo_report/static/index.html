@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>微博批量举报｜本地 fixture</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main>
+    <h1>微博批量举报</h1>
+    <p class="warning">真实微博提交禁用。仅操作本地固定 fixture；人工确认后，程序只执行当前一条。</p>
+    <section>
+      <h2>1. 导入 URL</h2>
+      <p>每行一个 URL，或导入带 url 表头的 CSV 文本。</p>
+      <textarea id="url-input" rows="5" placeholder="https://weibo.com/123/AbC123?fixture=success"></textarea>
+      <button id="import-button" type="button">导入并去重</button>
+      <span id="import-status" role="status"></span>
+    </section>
+    <section>
+      <h2>2. 队列</h2>
+      <p>暂停：<strong id="paused">否</strong>；实际提交间隔：<span id="interval"></span> 秒；每日成功上限：<span id="daily-limit"></span></p>
+      <button id="pause-toggle" type="button">切换队列暂停</button>
+      <span id="queue-status" role="status"></span>
+    </section>
+    <section>
+      <h2>3. 材料、确认与回执</h2>
+      <div id="tasks"></div>
+    </section>
+    <p id="error" role="alert"></p>
+  </main>
+  <script src="/static/app.js"></script>
+</body>
+</html>

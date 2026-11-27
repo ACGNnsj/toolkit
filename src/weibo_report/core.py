@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 import re
@@ -51,6 +52,22 @@ class DomainError(Exception):
     pass
 
 
+class QueuePaused(DomainError):
+    pass
+
+
+class DailyLimitReached(DomainError):
+    pass
+
+
+class NoConfirmedTask(DomainError):
+    pass
+
+
+class PreSubmitError(DomainError):
+    pass
+
+
 class MaterialError(DomainError):
     pass
 
@@ -96,6 +113,15 @@ class Task:
     created_at: str
     updated_at: str
     submitted_at: str | None
+
+
+@dataclass(frozen=True)
+class SubmissionResult:
+    outcome: str
+    receipt_id: str | None = None
+    error_code: str | None = None
+    pause: bool = False
+    evidence_image: str | None = None
 
 
 SCHEMA_V1 = """
@@ -481,6 +507,26 @@ class SQLiteStore:
         with self._connection() as conn:
             return bool(conn.execute("SELECT paused FROM queue WHERE id = 1").fetchone()[0])
 
+    def record_click(self, timestamp: str) -> None:
+        with self._lock, self._connection() as conn:
+            conn.execute(
+                "UPDATE queue SET last_submit_at = ? WHERE id = 1", (timestamp,)
+            )
+
+    def last_submit_at(self) -> str | None:
+        with self._connection() as conn:
+            return conn.execute(
+                "SELECT last_submit_at FROM queue WHERE id = 1"
+            ).fetchone()[0]
+
+    def successful_on(self, day: str) -> int:
+        with self._connection() as conn:
+            return conn.execute(
+                """SELECT COUNT(*) FROM tasks
+                   WHERE state = 'submitted' AND substr(submitted_at, 1, 10) = ?""",
+                (day,),
+            ).fetchone()[0]
+
     def next_confirmed(self) -> Task | None:
         with self._connection() as conn:
             paused = bool(conn.execute("SELECT paused FROM queue WHERE id = 1").fetchone()[0])
@@ -614,3 +660,130 @@ class SQLiteStore:
                 {"previous_task_id": old.id, "material_hash": digest},
             )
             return self._get(conn, new_id)
+
+
+def _datetime_utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class ReportService:
+    def __init__(
+        self,
+        store: SQLiteStore,
+        submitter,
+        artifact_dir,
+        *,
+        clock=_datetime_utc_now,
+        sleep=asyncio.sleep,
+        interval_seconds=60,
+        daily_limit=100,
+    ):
+        self.store = store
+        self.submitter = submitter
+        self.artifact_dir = Path(artifact_dir)
+        self.artifact_dir.mkdir(parents=True, exist_ok=True)
+        self.clock = clock
+        self.sleep = sleep
+        self.interval_seconds = interval_seconds
+        self.daily_limit = daily_limit
+        self._worker_lock = asyncio.Lock()
+        self.store.recover()
+
+    def import_urls(self, urls) -> list[Task]:
+        if isinstance(urls, str):
+            urls = urls.splitlines()
+        imported = []
+        for url in urls:
+            if not url.strip():
+                continue
+            task = self.store.import_task(url)
+            if all(existing.id != task.id for existing in imported):
+                imported.append(task)
+        return imported
+
+    def update_material(
+        self, task_id: int, report_type="", explanation="", evidence=""
+    ) -> Task:
+        return self.store.update_material(
+            task_id,
+            report_type=report_type,
+            explanation=explanation,
+            evidence=evidence,
+        )
+
+    def confirm(self, task_id: int, *, expected_material_hash: str) -> Task:
+        return self.store.confirm(
+            task_id, expected_material_hash=expected_material_hash
+        )
+
+    def unlock_repeat(
+        self,
+        task_id: int,
+        *,
+        report_type: str,
+        explanation: str,
+        evidence: str,
+        reason: str,
+        approved: bool,
+    ) -> Task:
+        return self.store.unlock_repeat(
+            task_id,
+            report_type=report_type,
+            explanation=explanation,
+            evidence=evidence,
+            reason=reason,
+            approved=approved,
+        )
+
+    async def execute_current(self, task_id: int | None = None) -> Task:
+        async with self._worker_lock:
+            if self.store.queue_paused():
+                raise QueuePaused("queue is paused")
+            now = self.clock()
+            if self.store.successful_on(now.date().isoformat()) >= self.daily_limit:
+                self.store.set_paused(True)
+                raise DailyLimitReached("daily successful submission limit reached")
+            task = (
+                self.store.get_task(task_id)
+                if task_id is not None
+                else self.store.next_confirmed()
+            )
+            if task is None:
+                raise NoConfirmedTask("no confirmed task")
+            if task.state != "confirmed":
+                raise InvalidTransition(f"task {task.id} is {task.state}, not confirmed")
+            last_submit = self.store.last_submit_at()
+            if last_submit:
+                elapsed = (now - datetime.fromisoformat(last_submit)).total_seconds()
+                remaining = self.interval_seconds - elapsed
+                if remaining > 0:
+                    await self.sleep(remaining)
+            self.store.transition(task.id, "confirmed", "submitting")
+
+            def on_click():
+                self.store.record_click(self.clock().isoformat())
+
+            result = None
+            for attempt in range(2):
+                try:
+                    result = await self.submitter.submit(
+                        task, self.artifact_dir, on_click
+                    )
+                    break
+                except PreSubmitError:
+                    if attempt == 1:
+                        result = SubmissionResult(
+                            "failed", error_code="pre_submit_error"
+                        )
+            assert result is not None
+            completed = self.store.transition(
+                task.id,
+                "submitting",
+                result.outcome,
+                receipt_id=result.receipt_id,
+                error_code=result.error_code,
+                evidence_image=result.evidence_image,
+            )
+            if result.pause:
+                self.store.set_paused(True)
+            return completed

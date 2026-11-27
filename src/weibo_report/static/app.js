@@ -1,0 +1,138 @@
+const $ = (selector) => document.querySelector(selector);
+let current = { tasks: [], paused: false };
+let materialSavedId = null;
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  })[char]);
+}
+
+async function api(path, body) {
+  const options = body === undefined ? {} : {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  };
+  const response = await fetch(path, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.detail || response.statusText);
+  return data;
+}
+
+function taskHtml(task) {
+  const id = task.id;
+  const editable = task.state === 'pending_review';
+  const terminal = ['submitted', 'failed', 'unknown'].includes(task.state);
+  const canUnlock = terminal && (task.state !== 'unknown' || task.unknown_reviewed_at);
+  return '<article class="task-card" data-task-id="' + id + '" data-previous-task-id="' + (task.previous_task_id || '') + '">' +
+    '<h3>任务 ' + id + ' <span id="state-' + id + '" class="state">' + escapeHtml(task.state) + '</span></h3>' +
+    '<p class="meta">原始 URL：' + escapeHtml(task.original_url) + '<br>' +
+      '稳定 ID：' + escapeHtml(task.stable_id || '无法识别，禁止提交') + '<br>' +
+      '关联旧任务：' + escapeHtml(task.previous_task_id || '无') + '</p>' +
+    '<label>举报类型 <input id="report-type-' + id + '" value="' + escapeHtml(task.report_type) + '" ' + (editable ? '' : 'disabled') + '></label>' +
+    '<label>说明 <textarea id="explanation-' + id + '" ' + (editable ? '' : 'disabled') + '>' + escapeHtml(task.explanation) + '</textarea></label>' +
+    '<label>证据 <textarea id="evidence-' + id + '" ' + (editable ? '' : 'disabled') + '>' + escapeHtml(task.evidence) + '</textarea></label>' +
+    (editable ?
+      '<button id="save-' + id + '" data-action="save" data-id="' + id + '" type="button">保存并检查材料</button>' +
+      '<span id="material-status-' + id + '" role="status"></span>' +
+      '<button id="confirm-' + id + '" data-action="confirm" data-id="' + id + '" type="button">仅确认当前材料</button>' +
+      '<button id="confirm-run-' + id + '" data-action="confirm-run" data-id="' + id + '" type="button">确认并执行当前一条</button>' : '') +
+    (task.state === 'confirmed' ?
+      '<button id="execute-' + id + '" data-action="execute" data-id="' + id + '" type="button">执行当前一条</button>' : '') +
+    (terminal ?
+      '<p>回执：<span id="receipt-' + id + '" class="receipt">' + escapeHtml(task.receipt_id || task.error_code || '无') + '</span></p>' +
+      (task.evidence_image ? '<a class="evidence-link" id="evidence-link-' + id + '" href="/api/evidence/' + id + '" target="_blank" rel="noopener">查看证据截图</a>' : '<p class="warning">证据截图缺失</p>') : '') +
+    (task.state === 'unknown' ? (task.unknown_reviewed_at ?
+      '<p id="unknown-reviewed-' + id + '">已人工核对</p>' :
+      '<label>unknown 人工核对记录 <textarea id="unknown-note-' + id + '"></textarea></label>' +
+      '<button id="review-unknown-' + id + '" data-action="review-unknown" data-id="' + id + '" type="button">保存人工核对</button>') : '') +
+    (canUnlock ?
+      '<fieldset><legend>再次举报：必须提供新证据并重新确认</legend>' +
+      '<label>举报类型 <input id="unlock-type-' + id + '" value="' + escapeHtml(task.report_type) + '"></label>' +
+      '<label>说明 <textarea id="unlock-explanation-' + id + '">' + escapeHtml(task.explanation) + '</textarea></label>' +
+      '<label>新证据 <textarea id="unlock-evidence-' + id + '"></textarea></label>' +
+      '<label>解锁理由 <textarea id="unlock-reason-' + id + '"></textarea></label>' +
+      '<label><input id="unlock-approved-' + id + '" type="checkbox"> 我明确批准关联旧任务并重新确认</label>' +
+      '<button id="unlock-' + id + '" data-action="unlock" data-id="' + id + '" type="button">人工解锁再次举报</button></fieldset>' : '') +
+    '</article>';
+}
+
+async function refresh() {
+  current = await api('/api/state');
+  $('#tasks').innerHTML = current.tasks.map(taskHtml).join('') || '<p>暂无任务</p>';
+  $('#paused').textContent = current.paused ? '是' : '否';
+  $('#interval').textContent = current.interval_seconds;
+  $('#daily-limit').textContent = current.daily_limit;
+}
+
+async function action(callback) {
+  $('#error').textContent = '';
+  try { await callback(); } catch (error) { $('#error').textContent = error.message; }
+  await refresh();
+  if (materialSavedId !== null) {
+    const status = $('#material-status-' + materialSavedId);
+    if (status) status.textContent = '已保存';
+    materialSavedId = null;
+  }
+}
+
+function saveMaterial(id) {
+  return api('/api/material', {
+    task_id: id,
+    report_type: $('#report-type-' + id).value,
+    explanation: $('#explanation-' + id).value,
+    evidence: $('#evidence-' + id).value,
+  });
+}
+
+async function confirmMaterial(id) {
+  const saved = await saveMaterial(id);
+  return api('/api/confirm', { task_id: id, expected_material_hash: saved.material_hash });
+}
+
+$('#import-button').addEventListener('click', () => action(async () => {
+  const result = await api('/api/import', { urls: $('#url-input').value });
+  $('#import-status').textContent = '写入 ' + result.tasks.length + ' 条（重复 URL 返回原任务）';
+}));
+
+$('#pause-toggle').addEventListener('click', () => action(async () => {
+  await api('/api/pause', { paused: !current.paused });
+  $('#queue-status').textContent = '队列开关已保存';
+}));
+
+$('#tasks').addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-action]');
+  if (!button) return;
+  const id = Number(button.dataset.id);
+  button.disabled = true;
+  action(async () => {
+    if (button.dataset.action === 'save') {
+      await saveMaterial(id);
+      materialSavedId = id;
+    } else if (button.dataset.action === 'confirm') {
+      await confirmMaterial(id);
+    } else if (button.dataset.action === 'confirm-run') {
+      await confirmMaterial(id);
+      await api('/api/execute', { task_id: id });
+    } else if (button.dataset.action === 'execute') {
+      await api('/api/execute', { task_id: id });
+    } else if (button.dataset.action === 'review-unknown') {
+      await api('/api/unknown/review', {
+        task_id: id,
+        note: $('#unknown-note-' + id).value,
+      });
+    } else if (button.dataset.action === 'unlock') {
+      await api('/api/unlock', {
+        task_id: id,
+        report_type: $('#unlock-type-' + id).value,
+        explanation: $('#unlock-explanation-' + id).value,
+        evidence: $('#unlock-evidence-' + id).value,
+        reason: $('#unlock-reason-' + id).value,
+        approved: $('#unlock-approved-' + id).checked,
+      });
+    }
+  }).finally(() => { button.disabled = false; });
+});
+
+refresh().catch((error) => { $('#error').textContent = error.message; });
