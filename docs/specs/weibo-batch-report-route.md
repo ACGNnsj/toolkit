@@ -101,6 +101,7 @@ ReportSubmitter 边界
 - 真实站点的证据字段有两种互斥形态：部分原因要求上传证据图片（#file），部分原因要求填写参考来源链接（#originalUrlTextEl）；同一原因同时要求两者时必须停在提交前交给人工处理。
 - 真实站点不返回回执编号：成功回执是 service.account.weibo.com/success 页面 URL，携带 type、from、cat 三个参数；receipt_id 保存该完整 URL，判定成功需要同时满足路径以 /success 结尾且三个参数齐备。
 - 投诉自己的微博会被平台拒绝：页面直接渲染“投诉失败……目前无法投诉自己”且不渲染举报表单，适配器按 self_report 暂停，不得猜测点击。
+- 目标内容已被平台限制展示时同样不渲染举报表单：页面只显示“该内容已被限制展示”说明文案，适配器按 already_restricted 停止并暂停队列；这类页面不得记为 selector_drift。
 - 点击前必须核对目标身份：隐藏域 #extra_data 的 rid 是数字 mid，链接是 base62 mblogid 时先换算再比较，链接本身已是数字 mid（/detail/<mid>、m.weibo.cn/status/<mid>）时直接比较；链接带作者 uid 时同时比较 r_uid，r_uid 缺失视为无法确认作者。任一不符按 target_mismatch 暂停。
 - “继续投诉”控件是说明框与提交控件的唯一展开入口：控件缺失、不可见，或点击后说明框与提交控件都仍不可见，一律按 selector_drift 暂停，不得回退去点其它按钮。toggleeditor=0 的原因不显示说明框，展开成功以提交控件可见为准。
 - 说明文字等于说明框当前 placeholder 时平台视为未填写，适配器按提交前错误拒绝，不进入点击。
@@ -263,7 +264,7 @@ pending_review → confirmed → submitting
 - 抓取可行性：使用操作者自己导出的登录态，打开 https://weibo.com/u/5890077522 可直接读到「全部微博」时间线，无登录墙；卡片时间戳在 a[title] 的 title 属性中（如 2026-12-07 17:23），卡片内链接形如 https://weibo.com/<uid>/<mblogid>。据此实现了按账号滚动抓取并按 90 天窗口过滤。
 - 抓取实测：对上述账号执行一次抓取，返回 14 条 90 天窗口内的微博，时间从 2026-11-29 到 2026-12-07，全部带发布时刻、正文与转发来源，均进入 pending_review。
 - 拟定实测：该账号内容以时政与新闻转发为主，内置关键词规则未命中，全部走 default 兜底（违规营销/标题党、带节奏），说明为通用模板；这正是设计预期——拟定器宁可交白卷也不编造具体罪名。
-- 自动提交实测：整批确认 14 条后调用批量提交，程序按 60 秒间隔逐条执行，每条都写入独立的 submission_attempts 记录（started_at → clicked_at → finished_at，outcome=submitted）并保存证据截图；回执为成功页 URL，携带 type、from、cat 三个参数，例如 https://service.account.weibo.com/success?type=1&from=19999&cat=46。queue.last_submit_at 随每次点击更新。
+- 自动提交实测：整批确认 14 条后调用批量提交，程序按 60 秒间隔逐条执行，每条都写入独立的 submission_attempts 记录（started_at → clicked_at → finished_at，outcome=submitted）并保存证据截图；回执为成功页 URL，携带 type、from、cat 三个参数，例如 https://service.account.weibo.com/success?type=1&from=19999&cat=46。queue.last_submit_at 随每次点击更新。13 条提交成功，剩余 1 条因该微博已被平台限制展示而在点击前停止（error_code=already_restricted，clicked_at 为空，无提交副作用）。
 - 结论：从“指定账号”到“逐条提交”的完整链路已在真实站点跑通；抓取、拟定、确认、提交四个环节各自可停可查，任何一步失败都不会把未确认的内容送进提交。
 - 仍未核实：抓取翻页的深度上限与平台对高频滚动的限制、关键词规则对真实违规样本的召回率、批量提交被平台限流的实际阈值。
 
