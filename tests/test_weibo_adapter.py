@@ -244,6 +244,51 @@ class WeiboAdapterContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.pause)
         self.assertEqual(adapter.click_count, 0)
 
+    async def test_numeric_mid_link_is_accepted(self):
+        # /detail/<mid> already carries the numeric mid the form expects.
+        adapter = await self.make_adapter()
+        task = self.make_task(original_url="https://weibo.com/detail/5373252546337693")
+        result = await adapter.submit(task, self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "submitted")
+        self.assertEqual(adapter.click_count, 1)
+
+    async def test_mobile_numeric_mid_link_is_accepted(self):
+        adapter = await self.make_adapter()
+        task = self.make_task(original_url="https://m.weibo.cn/status/5373252546337693")
+        result = await adapter.submit(task, self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "submitted")
+        self.assertEqual(adapter.click_count, 1)
+
+    async def test_r_uid_mismatch_stops_before_clicking(self):
+        adapter = await self.make_adapter(extra_query={"scenario": "r-uid-mismatch"})
+        result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "failed")
+        self.assertEqual(result.error_code, "target_mismatch")
+        self.assertEqual(adapter.click_count, 0)
+
+    async def test_blank_r_uid_stops_before_clicking(self):
+        adapter = await self.make_adapter(extra_query={"scenario": "r-uid-blank"})
+        result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "failed")
+        self.assertEqual(result.error_code, "target_mismatch")
+        self.assertEqual(adapter.click_count, 0)
+
+    async def test_expansion_without_explanation_box_still_submits(self):
+        # toggleeditor=0 reasons expand straight to the submit control.
+        adapter = await self.make_adapter()
+        task = self.make_task(report_type="违规营销/标题党、带节奏", explanation="")
+        result = await adapter.submit(task, self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "submitted")
+        self.assertEqual(adapter.click_count, 1)
+
+    async def test_continue_click_without_effect_is_selector_drift(self):
+        adapter = await self.make_adapter(extra_query={"scenario": "no-expand"})
+        adapter.action_timeout_ms = 1200
+        result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "failed")
+        self.assertEqual(result.error_code, "selector_drift")
+        self.assertEqual(adapter.click_count, 0)
+
     async def test_missing_continue_button_is_selector_drift(self):
         adapter = await self.make_adapter(extra_query={"scenario": "no-continue"})
         result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: None)
@@ -294,6 +339,7 @@ class WeiboAdapterUnitTest(unittest.TestCase):
     def test_author_uid_of_only_accepts_post_urls(self):
         self.assertEqual(author_uid_of("https://weibo.com/5890077522/RuJDgqAIR"), "5890077522")
         self.assertIsNone(author_uid_of("https://weibo.com/detail/RuJDgqAIR"))
+        self.assertIsNone(author_uid_of("http://evil.com/5890077522/RuJDgqAIR"))
 
     def test_status_id_of_uses_canonical_target(self):
         self.assertEqual(status_id_of("https://weibo.com/5890077522/RuJDgqAIR"), "RuJDgqAIR")

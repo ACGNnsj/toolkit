@@ -79,6 +79,19 @@ textarea{width:100%;height:80px;margin:8px 0}
   }
   if (scenario === "no-continue") {
     document.querySelector("[node-type=continueReportBtn]").remove();
+    return;
+  }
+  if (scenario === "r-uid-mismatch") {
+    document.getElementById("extra_data").value =
+      "url=&type=1&rid=5373252546337693&uid=7750205600&r_uid=7750205600&from=99&getrid=5373252546337693";
+  }
+  if (scenario === "r-uid-blank") {
+    document.getElementById("extra_data").value =
+      "url=&type=1&rid=5373252546337693&uid=7750205600&r_uid=&from=99&getrid=5373252546337693";
+  }
+  if (scenario === "no-expand") {
+    var stuck = document.querySelector("[node-type=continueReportBtn]");
+    stuck.addEventListener("click", function (event) { event.stopImmediatePropagation(); }, true);
   }
   var classNodes = Array.prototype.slice.call(document.querySelectorAll("li[node-type=classNode]"));
   var tagNodes = Array.prototype.slice.call(document.querySelectorAll("li[node-type=tagNode]"));
@@ -165,7 +178,10 @@ textarea{width:100%;height:80px;margin:8px 0}
   });
   cont.addEventListener("click", function () {
     cont.style.display = "none";
-    textarea.style.display = "";
+    // Reasons with toggleeditor=0 go straight to the submit control.
+    if (selected.node && selected.node.getAttribute("toggleeditor") !== "0") {
+      textarea.style.display = "";
+    }
     submit.style.display = "";
     refresh();
   });

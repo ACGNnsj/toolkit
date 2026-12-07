@@ -95,8 +95,8 @@ ReportSubmitter 边界
 - 真实站点的证据字段有两种互斥形态：部分原因要求上传证据图片（#file），部分原因要求填写参考来源链接（#originalUrlTextEl）；同一原因同时要求两者时必须停在提交前交给人工处理。
 - 真实站点不返回回执编号：成功回执是 service.account.weibo.com/success 页面 URL，携带 type、from、cat 三个参数；receipt_id 保存该完整 URL，判定成功需要同时满足路径以 /success 结尾且三个参数齐备。
 - 投诉自己的微博会被平台拒绝：页面直接渲染“投诉失败……目前无法投诉自己”且不渲染举报表单，适配器按 self_report 暂停，不得猜测点击。
-- 点击前必须核对目标身份：隐藏域 #extra_data 的 rid 是数字 mid，需要把链接里的 base62 mblogid 换算成 mid 后比较；链接带作者 uid 时同时比较 r_uid。不一致按 target_mismatch 暂停。
-- “继续投诉”控件是说明框与提交控件的唯一展开入口：控件缺失、不可见，或点击后说明框仍不可见，一律按 selector_drift 暂停，不得回退去点其它按钮。
+- 点击前必须核对目标身份：隐藏域 #extra_data 的 rid 是数字 mid，链接是 base62 mblogid 时先换算再比较，链接本身已是数字 mid（/detail/<mid>、m.weibo.cn/status/<mid>）时直接比较；链接带作者 uid 时同时比较 r_uid，r_uid 缺失视为无法确认作者。任一不符按 target_mismatch 暂停。
+- “继续投诉”控件是说明框与提交控件的唯一展开入口：控件缺失、不可见，或点击后说明框与提交控件都仍不可见，一律按 selector_drift 暂停，不得回退去点其它按钮。toggleeditor=0 的原因不显示说明框，展开成功以提交控件可见为准。
 - 说明文字等于说明框当前 placeholder 时平台视为未填写，适配器按提交前错误拒绝，不进入点击。
 
 ### 4.4 SQLite 与文件证据库

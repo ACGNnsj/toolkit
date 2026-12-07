@@ -97,10 +97,12 @@ def mid_from_mblogid(mblogid: str) -> str | None:
 def author_uid_of(url: str) -> str | None:
     """Return the author uid when the operator supplied a /<uid>/<mblogid> post URL."""
     try:
-        path = urlsplit(str(url).strip()).path or ""
+        parsed = urlsplit(str(url).strip())
     except ValueError:
         return None
-    match = re.fullmatch(r"/(\d{5,20})/[A-Za-z0-9]{6,32}/?", path)
+    if (parsed.hostname or "").lower() not in {"weibo.com", "www.weibo.com"}:
+        return None
+    match = re.fullmatch(r"/(\d{5,20})/[A-Za-z0-9]{6,32}/?", parsed.path or "")
     return match.group(1) if match else None
 
 
@@ -289,9 +291,13 @@ class WeiboAdapter:
                 )
             )
         await button.first.click()
+        # Reasons with toggleeditor=0 never show the explanation box, so the
+        # submit control becoming visible is the other valid expansion signal.
         deadline = time.monotonic() + self.action_timeout_ms / 1000
         while time.monotonic() < deadline:
             if await page.locator(TEXTAREA_SELECTOR).is_visible():
+                return
+            if await page.locator(SUBMIT_SELECTOR).is_visible():
                 return
             await page.wait_for_timeout(150)
         image = await self._capture(page, task, artifact_dir, "selector-drift")
@@ -402,12 +408,15 @@ class WeiboAdapter:
             )
         raw = (await field.first.get_attribute("value") or "").strip()
         params = dict(parse_qsl(raw))
-        expected_mid = mid_from_mblogid(rid)
+        # A /detail/<mid> or m.weibo.cn/status/<mid> link already carries the
+        # numeric mid the form expects; only base62 mblogids need converting.
+        expected_mid = rid if rid.isdigit() else mid_from_mblogid(rid)
         mismatch = []
         if expected_mid and params.get("rid") != expected_mid:
             mismatch.append("rid")
         author = author_uid_of(task.original_url)
-        if author and params.get("r_uid") and params["r_uid"] != author:
+        if author and params.get("r_uid") != author:
+            # A missing r_uid cannot confirm the author, so it fails closed too.
             mismatch.append("r_uid")
         if mismatch:
             image = await self._capture(page, task, artifact_dir, "target-mismatch")
