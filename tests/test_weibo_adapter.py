@@ -281,6 +281,16 @@ class WeiboAdapterContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.outcome, "submitted")
         self.assertEqual(adapter.click_count, 1)
 
+    async def test_missing_explanation_box_is_selector_drift(self):
+        # The reason needs the box, but the page expands to the submit control only.
+        adapter = await self.make_adapter(extra_query={"scenario": "no-textarea"})
+        adapter.action_timeout_ms = 1200
+        result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "failed")
+        self.assertEqual(result.error_code, "selector_drift")
+        self.assertTrue(result.pause)
+        self.assertEqual(adapter.click_count, 0)
+
     async def test_continue_click_without_effect_is_selector_drift(self):
         adapter = await self.make_adapter(extra_query={"scenario": "no-expand"})
         adapter.action_timeout_ms = 1200

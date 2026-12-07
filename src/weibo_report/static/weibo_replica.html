@@ -89,6 +89,9 @@ textarea{width:100%;height:80px;margin:8px 0}
     document.getElementById("extra_data").value =
       "url=&type=1&rid=5373252546337693&uid=7750205600&r_uid=&from=99&getrid=5373252546337693";
   }
+  if (scenario === "no-textarea") {
+    document.querySelector("textarea[node-type=textEl]").remove();
+  }
   if (scenario === "no-expand") {
     var stuck = document.querySelector("[node-type=continueReportBtn]");
     stuck.addEventListener("click", function (event) { event.stopImmediatePropagation(); }, true);

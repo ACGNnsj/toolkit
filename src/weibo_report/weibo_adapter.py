@@ -408,8 +408,10 @@ class WeiboAdapter:
             )
         raw = (await field.first.get_attribute("value") or "").strip()
         params = dict(parse_qsl(raw))
-        # A /detail/<mid> or m.weibo.cn/status/<mid> link already carries the
-        # numeric mid the form expects; only base62 mblogids need converting.
+        # Link shape decides the encoding: a /detail/<mid> or m.weibo.cn/status/<mid>
+        # link already carries the numeric mid the form expects, while a base62
+        # mblogid needs converting. A purely numeric mblogid would be read as a
+        # mid here, which fails closed as target_mismatch rather than mis-clicking.
         expected_mid = rid if rid.isdigit() else mid_from_mblogid(rid)
         mismatch = []
         if expected_mid and params.get("rid") != expected_mid:
@@ -477,7 +479,14 @@ class WeiboAdapter:
         await self._expand_form(page, task, artifact_dir)
         if needs_explanation:
             if not await self._ensure_explanation_box(page):
-                raise PreSubmitError("未找到说明输入框")
+                # The reason needs the box but the page never rendered it: treat
+                # it as a form fault and pause instead of a retryable pre-submit error.
+                image = await self._capture(page, task, artifact_dir, "selector-drift")
+                raise Halted(
+                    SubmissionResult(
+                        "failed", error_code="selector_drift", pause=True, evidence_image=image
+                    )
+                )
             explanation = str(task.explanation or "").strip()
             if not explanation:
                 raise PreSubmitError("说明不能为空")
