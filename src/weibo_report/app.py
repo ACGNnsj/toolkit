@@ -25,6 +25,8 @@ from .core import (
     SubmissionResult,
     redact_sensitive,
 )
+from .collector import WeiboCollector, resolve_uid
+from .planner import load_rules, propose_or_default
 from .weibo_adapter import REAL_REPORT_BASE, WeiboAdapter
 
 STATIC = Path(__file__).resolve().with_name("static")
@@ -237,9 +239,10 @@ class SessionOwner:
             self._playwright = None
 
 
-def create_app(service=None, owner=None):
+def create_app(service=None, owner=None, collector=None):
+    data_dir = Path(os.environ.get("WEIBO_REPORT_DATA_DIR", PROJECT_ROOT / "data"))
+    rules_path = os.environ.get("WEIBO_RULES_PATH")
     if service is None:
-        data_dir = Path(os.environ.get("WEIBO_REPORT_DATA_DIR", PROJECT_ROOT / "data"))
         if os.environ.get("WEIBO_MODE") == "real":
             owner = WeiboAdapter(
                 base_url=os.environ.get("WEIBO_REPORT_BASE", REAL_REPORT_BASE),
@@ -248,6 +251,12 @@ def create_app(service=None, owner=None):
                 headless=os.environ.get("WEIBO_HEADLESS") == "1",
                 executable_path=os.environ.get("WEIBO_CHROMIUM_EXECUTABLE"),
                 submit_enabled=os.environ.get("WEIBO_REAL_SUBMIT") == "1",
+            )
+            collector = WeiboCollector(
+                profile_dir=data_dir / "collector-profile",
+                cookies_path=data_dir / "session" / "weibo-cookies.json",
+                headless=os.environ.get("WEIBO_HEADLESS") == "1",
+                executable_path=os.environ.get("WEIBO_CHROMIUM_EXECUTABLE"),
             )
         else:
             owner = SessionOwner(
@@ -272,9 +281,11 @@ def create_app(service=None, owner=None):
         yield
         if owner is not None:
             await owner.close()
+        if collector is not None:
+            await collector.close()
 
     app = FastAPI(
-        title="微博批量举报｜本地 fixture",
+        title="微博批量举报",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
@@ -325,6 +336,35 @@ def create_app(service=None, owner=None):
         tasks = service.import_urls(parse_urls(body.get("urls", "")))
         return {"tasks": [asdict(task) for task in tasks]}
 
+    @app.post("/api/collect")
+    async def collect(body=Body(...)):
+        body = required_object(body)
+        if collector is None:
+            raise DomainError("抓取只在真实模式可用：请设置 WEIBO_MODE=real 后重启")
+        account = str(body.get("account", "")).strip()
+        try:
+            resolve_uid(account)
+        except ValueError as error:
+            raise DomainError(str(error)) from error
+        days = body.get("days", 90)
+        if type(days) is not int or not 1 <= days <= 365:
+            raise DomainError("days must be an integer between 1 and 365")
+        default_type = str(
+            body.get("default_type") or os.environ.get("WEIBO_DEFAULT_REPORT_TYPE", "")
+        ).strip()
+        if default_type and "/" not in default_type:
+            raise DomainError("default_type 需写成 一级类型/具体原因")
+        rules = load_rules(rules_path)
+        tasks = await service.collect_account(
+            account,
+            collector=collector,
+            planner_propose=lambda text, repost_of=None: propose_or_default(
+                text, rules, repost_of=repost_of, default_type=default_type
+            ),
+            days=days,
+        )
+        return {"tasks": [asdict(task) for task in tasks]}
+
     @app.post("/api/material")
     async def material(body=Body(...)):
         task = service.update_material(
@@ -343,12 +383,52 @@ def create_app(service=None, owner=None):
         )
         return asdict(task)
 
+    @app.post("/api/confirm-batch")
+    async def confirm_batch(body=Body(...)):
+        """Confirm the exact tasks the operator reviewed in the summary list."""
+        body = required_object(body)
+        raw_ids = body.get("task_ids")
+        if not isinstance(raw_ids, list) or not raw_ids:
+            raise DomainError("task_ids must be a non-empty list")
+        if any(type(value) is not int or value <= 0 for value in raw_ids):
+            raise DomainError("task_ids must contain positive integers")
+        confirmed = []
+        skipped = []
+        for task_id in raw_ids:
+            task = service.store.get_task(task_id)
+            if task.state != "pending_review":
+                skipped.append({"task_id": task_id, "reason": task.state})
+                continue
+            if not all([task.report_type, task.explanation, task.evidence]):
+                skipped.append({"task_id": task_id, "reason": "material_incomplete"})
+                continue
+            confirmed.append(
+                asdict(
+                    service.confirm(
+                        task_id, expected_material_hash=task.material_hash
+                    )
+                )
+            )
+        return {"confirmed": confirmed, "skipped": skipped}
+
     @app.post("/api/execute")
     async def execute(body=Body(...)):
         if real_mode and not getattr(submitter, "submission_allowed", False):
             raise DomainError("真实提交未启用：请设置 WEIBO_REAL_SUBMIT=1 后重启")
         task = await service.execute_current(required_task_id(body))
         return asdict(task)
+
+    @app.post("/api/run")
+    async def run_confirmed(body=Body(...)):
+        """Submit every confirmed task one at a time, stopping on the first stop."""
+        body = required_object(body)
+        if real_mode and not getattr(submitter, "submission_allowed", False):
+            raise DomainError("真实提交未启用：请设置 WEIBO_REAL_SUBMIT=1 后重启")
+        limit = body.get("limit", 50)
+        if type(limit) is not int or not 1 <= limit <= 200:
+            raise DomainError("limit must be an integer between 1 and 200")
+        tasks = await service.run_confirmed(limit=limit)
+        return {"tasks": [asdict(task) for task in tasks]}
 
     @app.post("/api/pause")
     async def pause(body=Body(...)):

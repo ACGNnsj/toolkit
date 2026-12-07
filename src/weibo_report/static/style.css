@@ -2,7 +2,7 @@
 body { margin: 0; font: 16px/1.5 system-ui, sans-serif; background: #f5f6f8; color: #17202a; }
 main { max-width: 960px; margin: 2rem auto; padding: 0 1rem; }
 section, .task-card { background: white; border: 1px solid #d8dde5; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
-textarea, input[type="text"], input:not([type]) { display: block; width: 100%; margin: .35rem 0 .8rem; padding: .55rem; font: inherit; }
+textarea, input[type="text"], input[type="number"], input:not([type]) { display: block; width: 100%; margin: .35rem 0 .8rem; padding: .55rem; font: inherit; }
 label { display: block; margin-top: .5rem; }
 button { padding: .55rem .9rem; margin: .25rem .5rem .25rem 0; cursor: pointer; }
 button:disabled { cursor: wait; opacity: .6; }
@@ -12,3 +12,6 @@ button:disabled { cursor: wait; opacity: .6; }
 .state { display: inline-block; padding: .15rem .45rem; border-radius: 4px; background: #e8edf3; font-weight: 700; }
 .receipt { color: #12631d; font-weight: 700; }
 .evidence-link { display: inline-block; margin: .4rem 0; }
+.source { margin: .5rem 0; padding: .5rem .7rem; background: #f7f9fb; border-left: 3px solid #b9c4d2; }
+.source summary { cursor: pointer; font-weight: 600; }
+.source-text { white-space: pre-wrap; margin: .5rem 0 0; }

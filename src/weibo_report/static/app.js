@@ -25,11 +25,22 @@ function taskHtml(task) {
   const editable = task.state === 'pending_review';
   const terminal = ['submitted', 'failed', 'unknown'].includes(task.state);
   const canUnlock = terminal && (task.state !== 'unknown' || task.unknown_reviewed_at);
+  const confidence = task.proposal_confidence || '';
+  const source = task.source_text
+    ? '<details class="source"><summary>原文' + (confidence ? '（拟定把握：' + escapeHtml(confidence) + '）' : '') + '</summary>' +
+      '<p class="source-text">' + escapeHtml(task.source_text) + '</p>' +
+      (task.proposal_notes ? '<p class="meta">拟定说明：' + escapeHtml(task.proposal_notes) + '</p>' : '') +
+      (task.repost_of ? '<p class="meta">转发自：' + escapeHtml(task.repost_of) + '</p>' : '') +
+      '</details>'
+    : '';
   return '<article class="task-card" data-task-id="' + id + '" data-previous-task-id="' + (task.previous_task_id || '') + '">' +
     '<h3>任务 ' + id + ' <span id="state-' + id + '" class="state">' + escapeHtml(task.state) + '</span></h3>' +
     '<p class="meta">原始 URL：' + escapeHtml(task.original_url) + '<br>' +
       '稳定 ID：' + escapeHtml(task.stable_id || '无法识别，禁止提交') + '<br>' +
+      '发布时间：' + escapeHtml(task.published_at || '未知') + '<br>' +
+      '来源账号：' + escapeHtml(task.source_uid || '手工导入') + '<br>' +
       '关联旧任务：' + escapeHtml(task.previous_task_id || '无') + '</p>' +
+    source +
     '<label>举报类型 <input id="report-type-' + id + '" value="' + escapeHtml(task.report_type) + '" ' + (editable ? '' : 'disabled') + '></label>' +
     '<label>说明 <textarea id="explanation-' + id + '" ' + (editable ? '' : 'disabled') + '>' + escapeHtml(task.explanation) + '</textarea></label>' +
     '<label>证据 <textarea id="evidence-' + id + '" ' + (editable ? '' : 'disabled') + '>' + escapeHtml(task.evidence) + '</textarea></label>' +
@@ -64,6 +75,7 @@ async function refresh() {
   $('#paused').textContent = current.paused ? '是' : '否';
   $('#interval').textContent = current.interval_seconds;
   $('#daily-limit').textContent = current.daily_limit;
+  $('#mode').textContent = current.mode === 'real' ? '真实站点' : '本地 fixture';
 }
 
 async function action(callback) {
@@ -94,6 +106,50 @@ async function confirmMaterial(id) {
 $('#import-button').addEventListener('click', () => action(async () => {
   const result = await api('/api/import', { urls: $('#url-input').value });
   $('#import-status').textContent = '写入 ' + result.tasks.length + ' 条（重复 URL 返回原任务）';
+}));
+
+$('#collect-button').addEventListener('click', () => action(async () => {
+  const button = $('#collect-button');
+  button.disabled = true;
+  $('#collect-status').textContent = '抓取中，请等待…';
+  try {
+    const result = await api('/api/collect', {
+      account: $('#account-input').value.trim(),
+      days: Number($('#days-input').value) || 90,
+      default_type: $('#default-type-input').value.trim(),
+    });
+    const proposed = result.tasks.filter((task) => task.report_type).length;
+    $('#collect-status').textContent =
+      '抓取 ' + result.tasks.length + ' 条，已拟定 ' + proposed + ' 条，待人工确认';
+  } finally {
+    button.disabled = false;
+  }
+}));
+
+$('#confirm-all-button').addEventListener('click', () => action(async () => {
+  const pending = current.tasks.filter((task) => task.state === 'pending_review');
+  if (!pending.length) {
+    $('#queue-status').textContent = '没有待确认任务';
+    return;
+  }
+  const result = await api('/api/confirm-batch', {
+    task_ids: pending.map((task) => task.id),
+  });
+  $('#queue-status').textContent =
+    '已确认 ' + result.confirmed.length + ' 条，跳过 ' + result.skipped.length + ' 条';
+}));
+
+$('#run-button').addEventListener('click', () => action(async () => {
+  const button = $('#run-button');
+  button.disabled = true;
+  $('#queue-status').textContent = '逐条提交中…';
+  try {
+    const result = await api('/api/run', { limit: 50 });
+    const done = result.tasks.filter((task) => task.state === 'submitted').length;
+    $('#queue-status').textContent = '本轮提交 ' + done + ' 条 / 共尝试 ' + result.tasks.length + ' 条';
+  } finally {
+    button.disabled = false;
+  }
 }));
 
 $('#pause-toggle').addEventListener('click', () => action(async () => {

@@ -61,10 +61,12 @@ class LiveAppTest(unittest.TestCase):
             "real_submission_enabled": False,
         })
 
-    def test_index_states_that_real_weibo_submission_is_disabled(self):
+    def test_index_states_that_real_weibo_submission_is_off_by_default(self):
         status, body = self.get("/")
         self.assertEqual(status, 200)
-        self.assertIn("真实微博提交禁用", body)
+        # Real submission is still opt-in, so the page must say it is off by
+        # default rather than claiming the app never submits.
+        self.assertIn("真实提交默认关闭", body)
 
     def test_api_documentation_endpoints_are_disabled(self):
         for path in ("/docs", "/redoc", "/openapi.json"):

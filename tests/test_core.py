@@ -151,7 +151,7 @@ class StoreTestMixin:
             )
             self.assertEqual(
                 conn.execute("SELECT version FROM schema_migrations").fetchall(),
-                [(1,)],
+                [(1,), (2,)],
             )
             self.assertEqual(
                 conn.execute("SELECT paused FROM queue WHERE id = 1").fetchone(),

@@ -124,6 +124,12 @@ class Task:
     created_at: str
     updated_at: str
     submitted_at: str | None
+    source_uid: str | None = None
+    published_at: str | None = None
+    source_text: str | None = None
+    repost_of: str | None = None
+    proposal_confidence: str | None = None
+    proposal_notes: str | None = None
 
 
 @dataclass(frozen=True)
@@ -205,6 +211,17 @@ BEGIN
 END;
 """
 
+# Version 2 adds the account collection columns. They stay on the task row so a
+# captured post and the material proposed for it are reviewed together.
+SCHEMA_V2 = """
+ALTER TABLE tasks ADD COLUMN source_uid TEXT;
+ALTER TABLE tasks ADD COLUMN published_at TEXT;
+ALTER TABLE tasks ADD COLUMN source_text TEXT;
+ALTER TABLE tasks ADD COLUMN repost_of TEXT;
+ALTER TABLE tasks ADD COLUMN proposal_confidence TEXT;
+ALTER TABLE tasks ADD COLUMN proposal_notes TEXT;
+"""
+
 
 class SQLiteStore:
     def __init__(self, db_path, clock=utc_now):
@@ -232,18 +249,32 @@ class SQLiteStore:
 
     def migrate(self):
         with self._lock, self._connection(immediate=True) as conn:
-            statement = ""
-            for line in SCHEMA_V1.splitlines(keepends=True):
-                statement += line
-                if sqlite3.complete_statement(statement):
-                    conn.execute(statement)
-                    statement = ""
-            if statement.strip():
-                raise RuntimeError("incomplete schema statement")
+            self._apply(conn, SCHEMA_V1)
             conn.execute(
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(1, ?)",
                 (self.clock(),),
             )
+            applied = {
+                row[0]
+                for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
+            }
+            if 2 not in applied:
+                self._apply(conn, SCHEMA_V2)
+                conn.execute(
+                    "INSERT INTO schema_migrations(version, applied_at) VALUES(2, ?)",
+                    (self.clock(),),
+                )
+
+    @staticmethod
+    def _apply(conn, script: str) -> None:
+        statement = ""
+        for line in script.splitlines(keepends=True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                conn.execute(statement)
+                statement = ""
+        if statement.strip():
+            raise RuntimeError("incomplete schema statement")
 
     @staticmethod
     def _get(conn, task_id: int) -> Task:
@@ -316,6 +347,73 @@ class SQLiteStore:
 
     def get_task(self, task_id: int) -> Task:
         with self._connection() as conn:
+            return self._get(conn, task_id)
+
+    def import_collected(
+        self,
+        original_url: str,
+        *,
+        report_type: str = "",
+        explanation: str = "",
+        evidence: str = "",
+        source_uid: str | None = None,
+        published_at: str | None = None,
+        source_text: str | None = None,
+        repost_of: str | None = None,
+        proposal_confidence: str | None = None,
+        proposal_notes: str | None = None,
+    ) -> Task:
+        """Insert one collected post as a review task, deduplicating by status id."""
+        original_url = original_url.strip()
+        if not original_url:
+            raise MaterialError("original_url is required")
+        report_type = report_type.strip()
+        explanation = explanation.strip()
+        evidence = evidence.strip()
+        target = canonicalize(original_url)
+        if target is None:
+            raise MaterialError("collected post URL is not a weibo post")
+        with self._lock, self._connection(immediate=True) as conn:
+            row = conn.execute(
+                "SELECT * FROM tasks WHERE stable_id = ? ORDER BY id DESC LIMIT 1",
+                (target.stable_id,),
+            ).fetchone()
+            if row is not None:
+                return Task(**dict(row))
+
+            now = self.clock()
+            cursor = conn.execute(
+                """INSERT INTO tasks(
+                    original_url, stable_id, canonical_url, report_type,
+                    explanation, evidence, material_hash, state, created_at, updated_at,
+                    source_uid, published_at, source_text, repost_of,
+                    proposal_confidence, proposal_notes
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, 'pending_review', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    original_url,
+                    target.stable_id,
+                    target.canonical_url,
+                    report_type,
+                    explanation,
+                    evidence,
+                    material_hash(report_type, explanation, evidence),
+                    now,
+                    now,
+                    source_uid,
+                    published_at,
+                    source_text,
+                    repost_of,
+                    proposal_confidence,
+                    proposal_notes,
+                ),
+            )
+            task_id = cursor.lastrowid
+            self._event(
+                conn,
+                task_id,
+                "collected",
+                {"source_uid": source_uid, "published_at": published_at},
+            )
             return self._get(conn, task_id)
 
     def list_tasks(self) -> list[Task]:
@@ -772,6 +870,39 @@ class ReportService:
                 imported.append(task)
         return imported
 
+    async def collect_account(
+        self,
+        account: str,
+        *,
+        collector,
+        planner_propose=None,
+        days: int = 90,
+    ) -> list[Task]:
+        """Collect one account's posts inside the window and queue them for review."""
+        posts = await collector.collect(account, days=days)
+        tasks = []
+        for post in posts:
+            proposal = None
+            if planner_propose is not None:
+                proposal = planner_propose(post.text, repost_of=post.repost_of)
+            task = self.store.import_collected(
+                post.url,
+                report_type=proposal.report_type if proposal else "",
+                explanation=proposal.explanation if proposal else "",
+                # The complaint is about this post, so its own URL is the
+                # reference source; reasons that need an image file still have
+                # to be replaced by the operator before confirmation.
+                evidence=post.url,
+                source_uid=getattr(post, "author_uid", None) or None,
+                published_at=post.published_at,
+                source_text=post.text,
+                repost_of=post.repost_of,
+                proposal_confidence=proposal.confidence if proposal else None,
+                proposal_notes="；".join(proposal.notes) if proposal and proposal.notes else None,
+            )
+            tasks.append(task)
+        return tasks
+
     def update_material(
         self, task_id: int, report_type="", explanation="", evidence=""
     ) -> Task:
@@ -903,3 +1034,24 @@ class ReportService:
                 ):
                     self.store.set_paused(True, "daily_limit")
             return completed
+
+    async def run_confirmed(self, *, limit: int = 50) -> list[Task]:
+        """Submit confirmed tasks one by one until the queue stops on its own.
+
+        Every task still goes through execute_current, so the interval, the daily
+        limit, the clicked_at boundary and each pause condition keep applying.
+        A pause or any outcome other than submitted ends the run instead of
+        skipping ahead to the next task.
+        """
+        results = []
+        for _ in range(limit):
+            if self.store.queue_paused() or self.store.next_confirmed() is None:
+                break
+            try:
+                task = await self.execute_current()
+            except (QueuePaused, DailyLimitReached, NoConfirmedTask):
+                break
+            results.append(task)
+            if task.state != "submitted":
+                break
+        return results

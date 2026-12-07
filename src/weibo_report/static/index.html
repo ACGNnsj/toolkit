@@ -3,28 +3,39 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>微博批量举报｜本地 fixture</title>
+  <title>微博批量举报</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   <main>
     <h1>微博批量举报</h1>
-    <p class="warning">真实微博提交禁用。仅操作本地固定 fixture；人工确认后，程序只执行当前一条。</p>
+    <p class="warning">真实提交默认关闭。确认后程序逐条提交，每条都留证据截图与回执。</p>
     <section>
-      <h2>1. 导入 URL</h2>
+      <h2>1. 抓取账号微博</h2>
+      <p>填写账号 UID 或个人主页链接，程序抓取投诉追溯期（默认 90 天）内的原创与转发，并自动拟定投诉原因。</p>
+      <input id="account-input" type="text" placeholder="5890077522 或 https://weibo.com/u/5890077522">
+      <label>追溯天数 <input id="days-input" type="number" value="90" min="1" max="365"></label>
+      <label>默认举报类型（可选，未匹配关键词时使用）<input id="default-type-input" type="text" placeholder="不实信息/其他不实信息"></label>
+      <button id="collect-button" type="button">抓取并拟定</button>
+      <span id="collect-status" role="status"></span>
+    </section>
+    <section>
+      <h2>2. 导入 URL</h2>
       <p>每行一个 URL，或导入带 url 表头的 CSV 文本。</p>
-      <textarea id="url-input" rows="5" placeholder="https://weibo.com/123/AbC123?fixture=success"></textarea>
+      <textarea id="url-input" rows="3" placeholder="https://weibo.com/123/AbC123?fixture=success"></textarea>
       <button id="import-button" type="button">导入并去重</button>
       <span id="import-status" role="status"></span>
     </section>
     <section>
-      <h2>2. 队列</h2>
-      <p>暂停：<strong id="paused">否</strong>；实际提交间隔：<span id="interval"></span> 秒；每日成功上限：<span id="daily-limit"></span></p>
+      <h2>3. 队列</h2>
+      <p>暂停：<strong id="paused">否</strong>；实际提交间隔：<span id="interval"></span> 秒；每日成功上限：<span id="daily-limit"></span>；模式：<span id="mode"></span></p>
       <button id="pause-toggle" type="button">切换队列暂停</button>
+      <button id="confirm-all-button" type="button">确认全部待审任务</button>
+      <button id="run-button" type="button">批量提交已确认</button>
       <span id="queue-status" role="status"></span>
     </section>
     <section>
-      <h2>3. 材料、确认与回执</h2>
+      <h2>4. 材料、确认与回执</h2>
       <div id="tasks"></div>
     </section>
     <p id="error" role="alert"></p>

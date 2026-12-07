@@ -52,6 +52,7 @@ class ApiTest(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.server = None
         self.thread = None
+        self.collector = None
 
     def tearDown(self):
         if self.server is not None:
@@ -75,7 +76,7 @@ class ApiTest(unittest.TestCase):
             port = sock.getsockname()[1]
         self.base_url = f"http://127.0.0.1:{port}"
         self.server = uvicorn.Server(uvicorn.Config(
-            create_app(self.service),
+            create_app(self.service, collector=self.collector),
             host="127.0.0.1",
             port=port,
             log_level="warning",
@@ -265,6 +266,119 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(new_task["state"], "pending_review")
         self.assertEqual(self.post("/api/execute", {"task_id": new_task["id"]})[0], 409)
         self.assertEqual(self.submitter.calls, 1)
+
+    def test_collect_requires_a_real_collector(self):
+        self.start_app()
+        status, body = self.post("/api/collect", {"account": "5890077522"})
+        self.assertEqual(status, 409)
+        self.assertIn("WEIBO_MODE=real", body["detail"])
+
+    def test_collect_rejects_bad_account_and_day_count(self):
+        class StubCollector:
+            async def collect(self, account, **kwargs):
+                return []
+
+            async def close(self):
+                return None
+
+        self.collector = StubCollector()
+        self.start_app()
+        for body in (
+            {"account": ""},
+            {"account": "https://example.com/u/1"},
+            {"account": "5890077522", "days": 0},
+            {"account": "5890077522", "days": "90"},
+            {"account": "5890077522", "days": 400},
+        ):
+            with self.subTest(body=body):
+                status, _ = self.post("/api/collect", body)
+                self.assertEqual(status, 409)
+
+    def test_collect_queues_posts_and_run_submits_them_one_by_one(self):
+        from weibo_report.collector import CollectedPost
+
+        class StubCollector:
+            async def collect(self, account, **kwargs):
+                return [
+                    CollectedPost(
+                        "https://weibo.com/5890077522/RuJDgqAIR",
+                        "RuJDgqAIR",
+                        "2026-12-01T10:00:00+08:00",
+                        "刷单兼职日结，加微信领任务",
+                        None,
+                        "5890077522",
+                    ),
+                    CollectedPost(
+                        "https://weibo.com/5890077522/RuR8hmRNM",
+                        "RuR8hmRNM",
+                        "2026-12-02T10:00:00+08:00",
+                        "网传某地发生大事，紧急扩散",
+                        None,
+                        "5890077522",
+                    ),
+                ]
+
+            async def close(self):
+                return None
+
+        self.collector = StubCollector()
+        self.start_app([
+            SubmissionResult("submitted", receipt_id="COLLECT-1"),
+            SubmissionResult("submitted", receipt_id="COLLECT-2"),
+        ])
+        status, result = self.post("/api/collect", {"account": "5890077522", "days": 90})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(len(result["tasks"]), 2)
+        self.assertEqual(result["tasks"][0]["report_type"], "诈骗信息/兼职诈骗")
+        self.assertEqual(result["tasks"][0]["source_uid"], "5890077522")
+        self.assertEqual(result["tasks"][1]["report_type"], "不实信息/造谣传谣")
+
+        for task in result["tasks"]:
+            self.confirm(task)
+
+        status, run = self.post("/api/run", {"limit": 10})
+        self.assertEqual(status, 200, run)
+        self.assertEqual([task["state"] for task in run["tasks"]], ["submitted", "submitted"])
+        self.assertEqual(self.submitter.calls, 2)
+
+    def test_run_validates_limit_and_rejects_bad_values(self):
+        self.start_app()
+        # An omitted limit is the documented default, so only explicit bad
+        # values are rejected.
+        status, body = self.post("/api/run", {})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["tasks"], [])
+        for body in ({"limit": 0}, {"limit": 201}, {"limit": "10"}, {"limit": True}):
+            with self.subTest(body=body):
+                status, _ = self.post("/api/run", body)
+                self.assertEqual(status, 409)
+
+    def test_confirm_batch_confirms_only_complete_pending_tasks(self):
+        self.start_app()
+        first = self.import_one("AbC123")
+        second = self.import_one("Def456")
+        self.post("/api/material", {
+            "task_id": first["id"],
+            "report_type": "不实信息/其他不实信息",
+            "explanation": "批量确认说明",
+            "evidence": "https://weibo.com/123/AbC123",
+        })
+
+        status, result = self.post("/api/confirm-batch", {
+            "task_ids": [first["id"], second["id"]],
+        })
+        self.assertEqual(status, 200, result)
+        self.assertEqual([task["id"] for task in result["confirmed"]], [first["id"]])
+        self.assertEqual(result["skipped"], [{"task_id": second["id"], "reason": "material_incomplete"}])
+        self.assertEqual(self.store.get_task(first["id"]).state, "confirmed")
+        self.assertEqual(self.store.get_task(second["id"]).state, "pending_review")
+
+    def test_confirm_batch_rejects_bad_id_lists(self):
+        self.start_app()
+        for body in ({}, {"task_ids": []}, {"task_ids": "1"}, {"task_ids": [0]}, {"task_ids": [True]}):
+            with self.subTest(body=body):
+                status, _ = self.post("/api/confirm-batch", body)
+                self.assertEqual(status, 409)
 
 
 if __name__ == "__main__":
