@@ -42,6 +42,8 @@ CAPTCHA_SELECTORS = (
     ".g-recaptcha",
 )
 MAX_EXPLANATION_LENGTH = 140
+B62_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+SELF_REPORT_MARKER = "无法投诉自己"
 
 
 class Halted(Exception):
@@ -68,6 +70,38 @@ def status_id_of(url: str) -> str:
     if target is None:
         raise PreSubmitError("无法从链接识别微博目标")
     return target.stable_id.split(":", 1)[1]
+
+
+def mid_from_mblogid(mblogid: str) -> str | None:
+    """Convert the base62 mblogid from a post URL into the numeric mid the form uses."""
+    if not mblogid or any(ch not in B62_ALPHABET for ch in mblogid):
+        return None
+
+    def decode(chunk):
+        value = 0
+        for ch in chunk:
+            value = value * 62 + B62_ALPHABET.index(ch)
+        return value
+
+    groups = []
+    rest = mblogid
+    while len(rest) > 4:
+        groups.insert(0, rest[-4:])
+        rest = rest[:-4]
+    groups.insert(0, rest)
+    return str(decode(groups[0])) + "".join(
+        str(decode(group)).rjust(7, "0") for group in groups[1:]
+    )
+
+
+def author_uid_of(url: str) -> str | None:
+    """Return the author uid when the operator supplied a /<uid>/<mblogid> post URL."""
+    try:
+        path = urlsplit(str(url).strip()).path or ""
+    except ValueError:
+        return None
+    match = re.fullmatch(r"/(\d{5,20})/[A-Za-z0-9]{6,32}/?", path)
+    return match.group(1) if match else None
 
 
 class WeiboAdapter:
@@ -239,22 +273,33 @@ class WeiboAdapter:
                 return item
         raise PreSubmitError("未找到具体原因：{0}".format(title))
 
-    async def _expand_form(self, page):
-        """Open the second stage of the real form (the 继续投诉 button)."""
+    async def _expand_form(self, page, task, artifact_dir):
+        """Open the second stage of the real form through the 继续投诉 control.
+
+        The second stage is the only place the explanation field and the submit
+        control become usable, so a missing or inert continue button is a form
+        fault: stop before clicking submit instead of guessing another control.
+        """
         button = page.locator(CONTINUE_SELECTOR)
-        if await button.count() == 0:
-            button = page.locator("button.btnb")
-        if await button.count() == 0:
-            return False
-        target = button.first
-        if not await target.is_visible():
-            return False
-        await target.click()
-        try:
-            await target.wait_for(state="hidden", timeout=self.action_timeout_ms)
-        except PlaywrightTimeoutError:
-            pass
-        return True
+        if await button.count() != 1 or not await button.first.is_visible():
+            image = await self._capture(page, task, artifact_dir, "selector-drift")
+            raise Halted(
+                SubmissionResult(
+                    "failed", error_code="selector_drift", pause=True, evidence_image=image
+                )
+            )
+        await button.first.click()
+        deadline = time.monotonic() + self.action_timeout_ms / 1000
+        while time.monotonic() < deadline:
+            if await page.locator(TEXTAREA_SELECTOR).is_visible():
+                return
+            await page.wait_for_timeout(150)
+        image = await self._capture(page, task, artifact_dir, "selector-drift")
+        raise Halted(
+            SubmissionResult(
+                "failed", error_code="selector_drift", pause=True, evidence_image=image
+            )
+        )
 
     async def _ensure_explanation_box(self, page):
         textarea = page.locator(TEXTAREA_SELECTOR)
@@ -325,6 +370,54 @@ class WeiboAdapter:
             )
         )
 
+    async def _assert_not_self_report(self, page, task, artifact_dir):
+        """Stop when the platform refuses the target because it belongs to the operator."""
+        # Give the refusal page a moment to render before the form check runs,
+        # otherwise a slow refusal would be reported as selector drift.
+        deadline = time.monotonic() + min(3.0, self.action_timeout_ms / 1000)
+        while time.monotonic() < deadline:
+            if await page.get_by_text(SELF_REPORT_MARKER, exact=False).count():
+                break
+            if await page.locator(CLASS_SELECTOR).count():
+                return
+            await page.wait_for_timeout(150)
+        marker = page.get_by_text(SELF_REPORT_MARKER, exact=False)
+        if await marker.count():
+            image = await self._capture(page, task, artifact_dir, "self-report")
+            raise Halted(
+                SubmissionResult(
+                    "failed", error_code="self_report", pause=True, evidence_image=image
+                )
+            )
+
+    async def _assert_target_identity(self, page, task, artifact_dir, rid):
+        """Verify the hidden form state still points at the requested post."""
+        field = page.locator("#extra_data")
+        if await field.count() != 1:
+            image = await self._capture(page, task, artifact_dir, "login-expired")
+            raise Halted(
+                SubmissionResult(
+                    "failed", error_code="login_expired", pause=True, evidence_image=image
+                )
+            )
+        raw = (await field.first.get_attribute("value") or "").strip()
+        params = dict(parse_qsl(raw))
+        expected_mid = mid_from_mblogid(rid)
+        mismatch = []
+        if expected_mid and params.get("rid") != expected_mid:
+            mismatch.append("rid")
+        author = author_uid_of(task.original_url)
+        if author and params.get("r_uid") and params["r_uid"] != author:
+            mismatch.append("r_uid")
+        if mismatch:
+            image = await self._capture(page, task, artifact_dir, "target-mismatch")
+            raise Halted(
+                SubmissionResult(
+                    "failed", error_code="target_mismatch", pause=True, evidence_image=image
+                )
+            )
+        return params
+
     async def _prepare(self, task, artifact_dir):
         page = await self._ensure_page()
         rid = status_id_of(task.original_url)
@@ -335,6 +428,9 @@ class WeiboAdapter:
             "&".join("{0}={1}".format(key, value) for key, value in query.items()),
         )
         await page.goto(url, wait_until="domcontentloaded")
+        # The platform renders a refusal page instead of the form when the
+        # operator points the tool at their own post.
+        await self._assert_not_self_report(page, task, artifact_dir)
         try:
             await page.locator(CLASS_SELECTOR).first.wait_for(
                 state="attached", timeout=self.action_timeout_ms
@@ -347,13 +443,7 @@ class WeiboAdapter:
                 )
             )
 
-        if await page.locator("#extra_data").count() != 1:
-            image = await self._capture(page, task, artifact_dir, "login-expired")
-            raise Halted(
-                SubmissionResult(
-                    "failed", error_code="login_expired", pause=True, evidence_image=image
-                )
-            )
+        extra = await self._assert_target_identity(page, task, artifact_dir, rid)
 
         for selector in CAPTCHA_SELECTORS:
             marker = page.locator(selector)
@@ -375,7 +465,7 @@ class WeiboAdapter:
             raise PreSubmitError("具体原因说明与页面不一致")
 
         needs_explanation = (await tag_node.get_attribute("toggleeditor")) != "0"
-        await self._expand_form(page)
+        await self._expand_form(page, task, artifact_dir)
         if needs_explanation:
             if not await self._ensure_explanation_box(page):
                 raise PreSubmitError("未找到说明输入框")
@@ -384,6 +474,11 @@ class WeiboAdapter:
                 raise PreSubmitError("说明不能为空")
             if len(explanation) > MAX_EXPLANATION_LENGTH:
                 raise PreSubmitError("说明不能超过 {0} 字".format(MAX_EXPLANATION_LENGTH))
+            placeholder = (
+                await page.locator(TEXTAREA_SELECTOR).first.get_attribute("placeholder") or ""
+            ).strip()
+            if placeholder and explanation == placeholder:
+                raise PreSubmitError("说明不能与页面提示语相同")
             await page.locator(TEXTAREA_SELECTOR).fill(explanation)
 
         chk = page.locator("input[name=chk]")
@@ -397,6 +492,8 @@ class WeiboAdapter:
         button = await self._wait_submit_ready(page, task, artifact_dir)
         info = {
             "rid": rid,
+            "mid": extra.get("rid"),
+            "r_uid": extra.get("r_uid"),
             "class_id": class_id,
             "class_title": chain[0],
             "tag_id": tag_id,

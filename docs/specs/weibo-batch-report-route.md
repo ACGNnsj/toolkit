@@ -94,7 +94,10 @@ ReportSubmitter 边界
 - 真实站点实测确认的表单契约：投诉入口是 service.account.weibo.com/reportspam?rid=<mblogid>&type=1；页面只有两级可点标签（li[node-type=classNode] → li[node-type=tagNode]），所谓“具体原因三级”只存在于二级标签的 tip_str 文案；选中二级标签后要先点“继续投诉”展开说明与细则勾选区；说明写在 textarea[node-type=textEl]，要求非空、不等于 placeholder、不超过 140 字；实名授权状态字段是 input[node-type=userRealAuthVal]（真实页面没有 id）；提交控件是 a.mod-btn[node-type=subBtn]，只有 action-type=submit 才表示可以提交。
 - 真实站点的证据字段有两种互斥形态：部分原因要求上传证据图片（#file），部分原因要求填写参考来源链接（#originalUrlTextEl）；同一原因同时要求两者时必须停在提交前交给人工处理。
 - 真实站点不返回回执编号：成功回执是 service.account.weibo.com/success 页面 URL，携带 type、from、cat 三个参数；receipt_id 保存该完整 URL，判定成功需要同时满足路径以 /success 结尾且三个参数齐备。
-- 投诉自己的微博会被平台拒绝（页面显示“投诉失败……目前无法投诉自己”），此时按选择器漂移暂停，不得猜测点击。
+- 投诉自己的微博会被平台拒绝：页面直接渲染“投诉失败……目前无法投诉自己”且不渲染举报表单，适配器按 self_report 暂停，不得猜测点击。
+- 点击前必须核对目标身份：隐藏域 #extra_data 的 rid 是数字 mid，需要把链接里的 base62 mblogid 换算成 mid 后比较；链接带作者 uid 时同时比较 r_uid。不一致按 target_mismatch 暂停。
+- “继续投诉”控件是说明框与提交控件的唯一展开入口：控件缺失、不可见，或点击后说明框仍不可见，一律按 selector_drift 暂停，不得回退去点其它按钮。
+- 说明文字等于说明框当前 placeholder 时平台视为未填写，适配器按提交前错误拒绝，不进入点击。
 
 ### 4.4 SQLite 与文件证据库
 
@@ -222,6 +225,8 @@ pending_review → confirmed → submitting
 - 只读观察与表单核对：操作者本人在可见浏览器登录后，目标微博 https://weibo.com/5890077522/RuJDgqAIR 的投诉入口解析为 https://service.account.weibo.com/reportspam?rid=RuJDgqAIR&type=1；隐藏域 #extra_data 给出数字 mid（5373252546337693）、操作者 uid 与被投诉作者 r_uid。base62 的 mblogid 与数字 mid 指向同一条微博，URL 的 rid 可直接使用 mblogid。
 - 适配器预审：只读探测在不点击提交的前提下，成功选中“不实信息/造谣传谣”（class_id=5、tag_id=505）、填写说明、勾选细则、触发实名授权并让提交按钮进入 action-type=submit，截图留证。
 - 受控真实提交：按操作者提供的公开微博 URL 与选定原因，由程序在点击前持久化 clicked_at，随后完成一次真实提交，取得成功页回执 https://service.account.weibo.com/success?type=1&from=19999&cat=5；任务状态 submitted，提交尝试审计为 started_at → clicked_at → finished_at 且 outcome=submitted，证据截图落盘。
+- 身份核对证据：真实隐藏域 #extra_data 的 rid=5373252546337693 与链接 mblogid RuJDgqAIR 的 base62 换算结果完全一致（换算规则：右侧每 4 个字符一组转十进制，首组不补零、其余左补 7 位）；同一页面的 r_uid=5890077522 与链接路径中的作者 uid 一致。因此点击前可以只靠页面隐藏域完成目标身份核对，不需要额外接口。
+- 自投诉证据：对操作者自己的微博发起投诉时，平台不渲染举报表单，整页只显示“投诉失败……很遗憾，目前无法投诉自己”和“我要投诉的@是：@用户…”。适配器据此在点击前判定 self_report 并暂停，而不是等到等不到表单才报选择器漂移。
 - 结论：普通“投诉”流程的真实表单字段、提交按钮与回执形态已核实，可以作为真实适配器的事实来源。平台是否受理投诉以及后续处置结果不由本工具判定，只能由操作者在“我的投诉”或私信中跟踪。
 - 仍未核实：公开数值频率阈值、附件大小与格式限制、同一目标的重复投诉处置，以及普通投诉之外的专门权益与侵权流程。
 

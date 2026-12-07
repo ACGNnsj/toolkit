@@ -14,7 +14,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from weibo_report.core import PreSubmitError, Task
-from weibo_report.weibo_adapter import WeiboAdapter, parse_report_chain, status_id_of
+from weibo_report.weibo_adapter import (
+    WeiboAdapter,
+    author_uid_of,
+    mid_from_mblogid,
+    parse_report_chain,
+    status_id_of,
+)
 
 REPLICA = ROOT / "src" / "weibo_report" / "static" / "weibo_replica.html"
 
@@ -222,6 +228,40 @@ class WeiboAdapterContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, ["clicked"])
         self.assertEqual(button.clicks, 1)
 
+    async def test_self_report_stops_before_the_form(self):
+        adapter = await self.make_adapter(extra_query={"scenario": "self-report"})
+        result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "failed")
+        self.assertEqual(result.error_code, "self_report")
+        self.assertTrue(result.pause)
+        self.assertEqual(adapter.click_count, 0)
+
+    async def test_target_mismatch_stops_before_clicking(self):
+        adapter = await self.make_adapter(extra_query={"scenario": "target-mismatch"})
+        result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "failed")
+        self.assertEqual(result.error_code, "target_mismatch")
+        self.assertTrue(result.pause)
+        self.assertEqual(adapter.click_count, 0)
+
+    async def test_missing_continue_button_is_selector_drift(self):
+        adapter = await self.make_adapter(extra_query={"scenario": "no-continue"})
+        result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "failed")
+        self.assertEqual(result.error_code, "selector_drift")
+        self.assertTrue(result.pause)
+        self.assertEqual(adapter.click_count, 0)
+
+    async def test_explanation_equal_to_placeholder_is_rejected(self):
+        adapter = await self.make_adapter()
+        with self.assertRaises(PreSubmitError):
+            await adapter.submit(
+                self.make_task(explanation="请详细填写，以确保投诉能够被受理"),
+                self.temp_root / "artifacts",
+                lambda: None,
+            )
+        self.assertEqual(adapter.click_count, 0)
+
     async def test_replica_keeps_submit_disabled_without_explanation(self):
         adapter = await self.make_adapter()
         page = await adapter._ensure_page()
@@ -243,6 +283,17 @@ class WeiboAdapterUnitTest(unittest.TestCase):
             parse_report_chain("不实信息")
         with self.assertRaises(PreSubmitError):
             parse_report_chain("a/b/c/d")
+
+    def test_mid_from_mblogid_matches_real_extra_data(self):
+        # 5373252546337693 is the rid the real form carries for RuJDgqAIR.
+        self.assertEqual(mid_from_mblogid("RuJDgqAIR"), "5373252546337693")
+        self.assertEqual(mid_from_mblogid("QxoVAjFt3"), "5279606504687637")
+        self.assertIsNone(mid_from_mblogid(""))
+        self.assertIsNone(mid_from_mblogid("bad-id!"))
+
+    def test_author_uid_of_only_accepts_post_urls(self):
+        self.assertEqual(author_uid_of("https://weibo.com/5890077522/RuJDgqAIR"), "5890077522")
+        self.assertIsNone(author_uid_of("https://weibo.com/detail/RuJDgqAIR"))
 
     def test_status_id_of_uses_canonical_target(self):
         self.assertEqual(status_id_of("https://weibo.com/5890077522/RuJDgqAIR"), "RuJDgqAIR")
