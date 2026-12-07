@@ -73,6 +73,13 @@ textarea{width:100%;height:80px;margin:8px 0}
       '<div class="mod-warp"><p>投诉失败</p><p>很遗憾，目前无法投诉自己</p></div>';
     return;
   }
+  if (scenario === "already-restricted") {
+    document.getElementById("root").innerHTML =
+      '<div class="mod-warp"><p>该内容已被限制展示</p>' +
+      '<p>该内容目前已被多人投诉，站方综合各方投诉受理建议，已限制该内容在公域场景展示并不主动推荐。</p>' +
+      '<p>继续投诉</p></div>';
+    return;
+  }
   if (scenario === "target-mismatch") {
     document.getElementById("extra_data").value =
       "url=&type=1&rid=5279606504687637&uid=7750205600&r_uid=5890077522&from=99&getrid=5279606504687637";

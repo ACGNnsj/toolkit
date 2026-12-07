@@ -44,6 +44,10 @@ CAPTCHA_SELECTORS = (
 MAX_EXPLANATION_LENGTH = 140
 B62_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 SELF_REPORT_MARKER = "无法投诉自己"
+# A target the platform already restricted still opens a complaint page, but
+# the page is a status notice instead of the form: there is nothing left to
+# submit, so the run must stop instead of reporting selector drift.
+RESTRICTED_MARKER = "该内容已被限制展示"
 
 
 class Halted(Exception):
@@ -377,22 +381,35 @@ class WeiboAdapter:
         )
 
     async def _assert_not_self_report(self, page, task, artifact_dir):
-        """Stop when the platform refuses the target because it belongs to the operator."""
-        # Give the refusal page a moment to render before the form check runs,
+        """Stop when the page has no form because of the target itself.
+
+        Two page states replace the form: the operator pointed the tool at their
+        own post, and the platform already restricted the post after earlier
+        complaints. Both are facts about the target, not selector drift, so they
+        stop the queue with their own error code.
+        """
+        # Give the notice a moment to render before the form check runs,
         # otherwise a slow refusal would be reported as selector drift.
         deadline = time.monotonic() + min(3.0, self.action_timeout_ms / 1000)
         while time.monotonic() < deadline:
             if await page.get_by_text(SELF_REPORT_MARKER, exact=False).count():
                 break
+            if await page.get_by_text(RESTRICTED_MARKER, exact=False).count():
+                break
             if await page.locator(CLASS_SELECTOR).count():
                 return
             await page.wait_for_timeout(150)
-        marker = page.get_by_text(SELF_REPORT_MARKER, exact=False)
-        if await marker.count():
-            image = await self._capture(page, task, artifact_dir, "self-report")
+        for marker_text, code in (
+            (SELF_REPORT_MARKER, "self_report"),
+            (RESTRICTED_MARKER, "already_restricted"),
+        ):
+            marker = page.get_by_text(marker_text, exact=False)
+            if not await marker.count():
+                continue
+            image = await self._capture(page, task, artifact_dir, code.replace("_", "-"))
             raise Halted(
                 SubmissionResult(
-                    "failed", error_code="self_report", pause=True, evidence_image=image
+                    "failed", error_code=code, pause=True, evidence_image=image
                 )
             )
 

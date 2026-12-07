@@ -236,6 +236,15 @@ class WeiboAdapterContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.pause)
         self.assertEqual(adapter.click_count, 0)
 
+    async def test_already_restricted_target_stops_before_the_form(self):
+        adapter = await self.make_adapter(extra_query={"scenario": "already-restricted"})
+        result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "failed")
+        self.assertEqual(result.error_code, "already_restricted")
+        self.assertTrue(result.pause)
+        self.assertEqual(adapter.click_count, 0)
+        self.assertTrue(result.evidence_image)
+
     async def test_target_mismatch_stops_before_clicking(self):
         adapter = await self.make_adapter(extra_query={"scenario": "target-mismatch"})
         result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: None)
