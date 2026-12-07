@@ -17,7 +17,15 @@ from playwright.async_api import (
     async_playwright,
 )
 
-from .core import DomainError, PreSubmitError, ReportService, SQLiteStore, SubmissionResult
+from .core import (
+    DomainError,
+    PreSubmitError,
+    ReportService,
+    SQLiteStore,
+    SubmissionResult,
+    redact_sensitive,
+)
+from .weibo_adapter import REAL_REPORT_BASE, WeiboAdapter
 
 STATIC = Path(__file__).resolve().with_name("static")
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -32,17 +40,6 @@ SCENARIOS = {
     "unclickable",
 }
 URL_HEADERS = {"url", "original_url", "链接", "微博链接"}
-
-
-def redact_sensitive(value):
-    cleaned = str(value)
-    for pattern in (
-        r"(?i)(cookie\s*:\s*)[^\r\n]+",
-        r"(?i)(authorization\s*:\s*)[^\r\n]+",
-        r"(?i)(password\s*=\s*)[^\s&]+",
-    ):
-        cleaned = re.sub(pattern, lambda match: match.group(1) + "[REDACTED]", cleaned)
-    return cleaned
 
 
 def configured_timezone():
@@ -243,18 +240,32 @@ class SessionOwner:
 def create_app(service=None, owner=None):
     if service is None:
         data_dir = Path(os.environ.get("WEIBO_REPORT_DATA_DIR", PROJECT_ROOT / "data"))
-        owner = SessionOwner(
-            fixture_base_url=os.environ.get("WEIBO_FIXTURE_BASE_URL", "http://127.0.0.1:8000"),
-            profile_dir=data_dir / "chromium-profile",
-            headless=os.environ.get("WEIBO_HEADLESS") == "1",
-            executable_path=os.environ.get("WEIBO_CHROMIUM_EXECUTABLE"),
-        )
+        if os.environ.get("WEIBO_MODE") == "real":
+            owner = WeiboAdapter(
+                base_url=os.environ.get("WEIBO_REPORT_BASE", REAL_REPORT_BASE),
+                profile_dir=data_dir / "chromium-profile",
+                cookies_path=data_dir / "session" / "weibo-cookies.json",
+                headless=os.environ.get("WEIBO_HEADLESS") == "1",
+                executable_path=os.environ.get("WEIBO_CHROMIUM_EXECUTABLE"),
+                submit_enabled=os.environ.get("WEIBO_REAL_SUBMIT") == "1",
+            )
+        else:
+            owner = SessionOwner(
+                fixture_base_url=os.environ.get("WEIBO_FIXTURE_BASE_URL", "http://127.0.0.1:8000"),
+                profile_dir=data_dir / "chromium-profile",
+                headless=os.environ.get("WEIBO_HEADLESS") == "1",
+                executable_path=os.environ.get("WEIBO_CHROMIUM_EXECUTABLE"),
+            )
         service = ReportService(
             SQLiteStore(data_dir / "report.sqlite3"),
             owner,
             artifact_dir=data_dir / "artifacts",
             local_timezone=configured_timezone(),
         )
+    # Real-site guards must follow the actual submitter, including when a caller
+    # injects its own service (tests, probe tooling).
+    submitter = owner if owner is not None else service.submitter
+    real_mode = isinstance(submitter, WeiboAdapter)
 
     @asynccontextmanager
     async def lifespan(_):
@@ -278,7 +289,8 @@ def create_app(service=None, owner=None):
             "last_submit_at": service.store.last_submit_at(),
             "interval_seconds": service.interval_seconds,
             "daily_limit": service.daily_limit,
-            "real_submission_enabled": False,
+            "mode": "real" if real_mode else "fixture",
+            "real_submission_enabled": bool(getattr(submitter, "real_submission_enabled", False)),
         }
 
     @app.exception_handler(DomainError)
@@ -287,7 +299,11 @@ def create_app(service=None, owner=None):
 
     @app.get("/api/health")
     async def health():
-        return {"status": "ok", "mode": "fixture", "real_submission_enabled": False}
+        return {
+            "status": "ok",
+            "mode": "real" if real_mode else "fixture",
+            "real_submission_enabled": bool(getattr(submitter, "real_submission_enabled", False)),
+        }
 
     @app.get("/", response_class=HTMLResponse)
     async def index():
@@ -329,6 +345,8 @@ def create_app(service=None, owner=None):
 
     @app.post("/api/execute")
     async def execute(body=Body(...)):
+        if real_mode and not getattr(submitter, "submission_allowed", False):
+            raise DomainError("真实提交未启用：请设置 WEIBO_REAL_SUBMIT=1 后重启")
         task = await service.execute_current(required_task_id(body))
         return asdict(task)
 

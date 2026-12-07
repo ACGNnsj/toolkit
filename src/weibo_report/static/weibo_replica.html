@@ -1,0 +1,175 @@
+<!doctype html>
+<!--
+  本地测试替身（replica）：按 2026-12-07 真实站点只读实测得到的 DOM 结构复刻，
+  只供 tests/test_weibo_adapter.py 做契约测试使用。它不代表真实站点，也不是真实站点证据。
+  真实字段与回执口径见 docs/specs/weibo-batch-report-route.md 第 10.3 节。
+-->
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>投诉</title>
+<style>
+body{font-family:sans-serif;background:#f2f4f7;margin:0;padding:24px}
+.mod-warp{width:520px;background:#fff;border-radius:8px;padding:16px}
+.mod-list{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+li{list-style:none;padding:8px 10px;border:1px solid #d9d9d9;border-radius:4px;cursor:pointer}
+li.curr{border-color:#ff8200;color:#ff8200;background:#fff7ed}
+.mod-txt-explain{color:#666;margin:6px 0}
+textarea{width:100%;height:80px;margin:8px 0}
+.mod-btn{display:inline-block;padding:8px 24px;background:#ff8200;color:#fff;border-radius:4px;cursor:pointer}
+.mod-btn-disable{background:#bbb;pointer-events:none}
+#captcha,#login-expired{color:#d4380d;margin:8px 0}
+</style></head>
+<body>
+<div class="mod-warp" id="root">
+  <input type="hidden" id="extra_data" value="url=&type=1&rid=5373252546337693&uid=7750205600&r_uid=5890077522&from=99&getrid=5373252546337693">
+  <div class="mod-list" node-type="firstClassNode">
+    <li node-type="classNode" class_id="5" title="不实信息" tip_str="造成一定社会影响和关注的社会性虚假信息">不实信息</li>
+    <li node-type="classNode" class_id="6" title="人身攻击" tip_str="本投诉不属于侵权有效通知">人身攻击</li>
+    <li node-type="classNode" class_id="15" title="违法信息" tip_str="">违法信息</li>
+    <li node-type="classNode" class_id="46" title="违规营销" tip_str="利用不良手段获取流量和利益，侵害他人合法权益的行为">违规营销</li>
+  </div>
+  <div class="mod-txt-explain" node-type="classTipNode"></div>
+  <h4 class="mod-title" node-type="tagBox">请选择具体原因</h4>
+  <div class="mod-list" node-type="tagBox">
+    <li node-type="tagNode" parent_class_id="5" tag_id="504" tip_str="冒充新闻当事方" toggleeditor="1" is_user_real_auth="1" is_evidence_url="0" images-uploader="0">冒充新闻当事方</li>
+    <li node-type="tagNode" parent_class_id="5" tag_id="505" tip_str="造谣传谣" toggleeditor="1" is_user_real_auth="1" is_evidence_url="1" images-uploader="0">造谣传谣</li>
+    <li node-type="tagNode" parent_class_id="5" tag_id="506" tip_str="其他不实信息" toggleeditor="1" is_user_real_auth="1" is_evidence_url="0" images-uploader="0">其他不实信息</li>
+    <li node-type="tagNode" parent_class_id="6" tag_id="608" tip_str="涉及隐私内容请投诉违法信息-开盒挂人分类" toggleeditor="1" is_user_real_auth="0" is_evidence_url="0" images-uploader="0">挂人引战</li>
+    <li node-type="tagNode" parent_class_id="15" tag_id="1507" tip_str="售卖个人信息" toggleeditor="0" is_user_real_auth="0" is_evidence_url="0" images-uploader="0">售卖个人信息</li>
+    <li node-type="tagNode" parent_class_id="46" tag_id="4601" tip_str="用与内容无关的夸张标题吸引网友眼球；利用争议性话题煽动舆论、贩卖焦虑、散播恐慌、制造激愤等" toggleeditor="0" is_user_real_auth="1" is_evidence_url="0" images-uploader="0">标题党、带节奏</li>
+    <li node-type="tagNode" parent_class_id="46" tag_id="4603" tip_str="违规有奖活动" toggleeditor="1" is_user_real_auth="0" is_evidence_url="0" images-uploader="1">违规有奖活动</li>
+  </div>
+  <div node-type="continueReportBtn" style="display:none"><button class="btnb" type="button">继续投诉</button></div>
+  <textarea node-type="textEl" placeholder="请详细填写，以确保投诉能够被受理" style="display:none"></textarea>
+  <div node-type="isUserRealAuthNode" style="display:none">
+    <a node-type="isUserRealAuthNodeButtonEl" href="javascript:void(0)">点击授权认证信息</a>
+    <div node-type="isUserRealAuthNodeButtonAlreadyEl" style="display:none">已授权</div>
+  </div>
+  <input type="checkbox" name="chk"><span>我已阅读《微博投诉操作细则》</span>
+  <input type="hidden" node-type="userRealAuthVal" value="0">
+  <input type="hidden" name="ftype" value="12">
+  <input type="file" id="file">
+  <textarea id="originalUrlTextEl" placeholder="参考信息来源链接" style="height:40px"></textarea>
+  <a class="mod-btn mod-btn-disable" node-type="subBtn" action-type="warn" style="display:none">提交</a>
+  <div id="captcha" style="display:none">请输入验证码</div>
+  <div id="login-expired" style="display:none">请先登录微博账号</div>
+</div>
+<script>
+(function () {
+  var params = new URLSearchParams(location.search);
+  var scenario = params.get("scenario") || "success";
+  if (scenario === "login-expired") {
+    document.getElementById("extra_data").remove();
+    document.getElementById("login-expired").style.display = "block";
+  }
+  if (scenario === "captcha") {
+    document.getElementById("captcha").style.display = "block";
+  }
+  if (scenario === "selector-drift") {
+    var drift = document.querySelectorAll("li[node-type=classNode]");
+    for (var d = 0; d < drift.length; d++) { drift[d].remove(); }
+  }
+  var classNodes = Array.prototype.slice.call(document.querySelectorAll("li[node-type=classNode]"));
+  var tagNodes = Array.prototype.slice.call(document.querySelectorAll("li[node-type=tagNode]"));
+  var tip = document.querySelector("[node-type=classTipNode]");
+  var textarea = document.querySelector("textarea[node-type=textEl]");
+  var chk = document.querySelector("input[name=chk]");
+  var submit = document.querySelector("a.mod-btn[node-type=subBtn]");
+  var cont = document.querySelector("[node-type=continueReportBtn]");
+  var authBox = document.querySelector("[node-type=isUserRealAuthNode]");
+  var authBtn = document.querySelector("[node-type=isUserRealAuthNodeButtonEl]");
+  var authDone = document.querySelector("[node-type=isUserRealAuthNodeButtonAlreadyEl]");
+  var authValue = document.querySelector("input[node-type=userRealAuthVal]");
+  var fileInput = document.getElementById("file");
+  var sourceInput = document.getElementById("originalUrlTextEl");
+  var selected = { classId: null, tagId: null, node: null };
+  var uploaded = [];
+  for (var t = 0; t < tagNodes.length; t++) { tagNodes[t].style.display = "none"; }
+  fileInput.addEventListener("change", function () {
+    uploaded = fileInput.files.length ? [fileInput.files[0].name] : [];
+    refresh();
+  });
+  sourceInput.addEventListener("input", refresh);
+  authBtn.addEventListener("click", function () {
+    if (scenario === "auth-denied") { return; }
+    authValue.value = "1";
+    authBtn.style.display = "none";
+    authDone.style.display = "";
+    refresh();
+  });
+  function refresh() {
+    var tag = selected.node;
+    var ready = !!selected.classId && !!selected.tagId && chk.checked;
+    if (ready && tag && tag.getAttribute("toggleeditor") === "1") {
+      ready = textarea.value.trim().length > 0 && textarea.value.trim() !== textarea.placeholder;
+    }
+    if (ready && tag && tag.getAttribute("is_evidence_url") === "1") {
+      ready = sourceInput.value.trim().length > 0;
+    }
+    if (ready && tag && tag.getAttribute("is_user_real_auth") === "1") {
+      ready = authValue.value !== "0" && authValue.value !== "";
+    }
+    if (ready && tag && tag.getAttribute("images-uploader") === "1") {
+      ready = uploaded.length > 0;
+    }
+    if (ready) {
+      submit.setAttribute("action-type", "submit");
+      submit.className = "mod-btn";
+    } else {
+      submit.setAttribute("action-type", "warn");
+      submit.className = "mod-btn mod-btn-disable";
+    }
+  }
+  classNodes.forEach(function (node) {
+    node.addEventListener("click", function () {
+      classNodes.forEach(function (n) { n.classList.remove("curr"); });
+      node.classList.add("curr");
+      selected.classId = node.getAttribute("class_id");
+      selected.tagId = null;
+      selected.node = null;
+      tip.textContent = node.getAttribute("tip_str") || "";
+      tagNodes.forEach(function (item) {
+        item.style.display = item.getAttribute("parent_class_id") === selected.classId ? "" : "none";
+      });
+      cont.style.display = "none";
+      textarea.style.display = "none";
+      authBox.style.display = "none";
+      submit.style.display = "none";
+      refresh();
+    });
+  });
+  tagNodes.forEach(function (node) {
+    node.addEventListener("click", function () {
+      tagNodes.forEach(function (n) { n.classList.remove("curr"); });
+      node.classList.add("curr");
+      selected.tagId = node.getAttribute("tag_id");
+      selected.node = node;
+      authValue.value = "0";
+      authBox.style.display = node.getAttribute("is_user_real_auth") === "1" ? "" : "none";
+      cont.style.display = "";
+      textarea.style.display = "none";
+      submit.style.display = "none";
+      refresh();
+    });
+  });
+  cont.addEventListener("click", function () {
+    cont.style.display = "none";
+    textarea.style.display = "";
+    submit.style.display = "";
+    refresh();
+  });
+  textarea.addEventListener("input", refresh);
+  chk.addEventListener("change", refresh);
+  setInterval(refresh, 200);
+  submit.addEventListener("click", function (event) {
+    event.preventDefault();
+    if (scenario === "no-receipt") { return; }
+    var base = location.pathname.replace(/\/reportspam$/, "");
+    var catMap = { "5": "8", "6": "6", "15": "1", "46": "7" };
+    var query = "type=1&from=99&cat=" + (catMap[selected.classId] || "0") + "&tag=" + selected.tagId;
+    if (uploaded.length) { query += "&upload=" + encodeURIComponent(uploaded[0]); }
+    location.href = base + "/success?" + query;
+  });
+  refresh();
+})();
+</script>
+</body></html>

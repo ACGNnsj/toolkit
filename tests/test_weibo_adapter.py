@@ -1,0 +1,254 @@
+import asyncio
+import os
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from playwright.async_api import Error as PlaywrightError
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from weibo_report.core import PreSubmitError, Task
+from weibo_report.weibo_adapter import WeiboAdapter, parse_report_chain, status_id_of
+
+REPLICA = ROOT / "src" / "weibo_report" / "static" / "weibo_replica.html"
+
+
+def chromium_executable():
+    configured = os.environ.get("WEIBO_CHROMIUM_EXECUTABLE")
+    if configured:
+        return configured
+    root = Path(os.environ.get("LOCALAPPDATA", "")) / "ms-playwright"
+    candidates = sorted(root.glob("chromium-*/chrome-win64/chrome.exe"), reverse=True)
+    return str(candidates[0]) if candidates else None
+
+
+class ReplicaHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        path = urlsplit(self.path).path
+        if path == "/reportspam":
+            body = REPLICA.read_bytes()
+            content_type = "text/html; charset=utf-8"
+        elif path == "/success":
+            body = b"<html><body>complaint submitted</body></html>"
+            content_type = "text/html; charset=utf-8"
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class FakeButton:
+    def __init__(self, error=None):
+        self.error = error
+        self.clicks = 0
+
+    async def click(self, **kwargs):
+        self.clicks += 1
+        if self.error is not None:
+            raise self.error
+
+
+class FakePage:
+    def __init__(self):
+        self.url = "http://127.0.0.1/reportspam"
+
+    async def wait_for_url(self, *args, **kwargs):
+        raise AssertionError("wait_for_url must not be reached")
+
+    async def screenshot(self, **kwargs):
+        path = Path(kwargs["path"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"png")
+
+
+class WeiboAdapterContractTest(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.temp_root = Path(cls.temp.name)
+        (cls.temp_root / "tmp").mkdir(parents=True, exist_ok=True)
+        os.environ.setdefault("TEMP", str(cls.temp_root / "tmp"))
+        os.environ.setdefault("TMP", str(cls.temp_root / "tmp"))
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), ReplicaHandler)
+        cls.port = cls.server.server_address[1]
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.temp.cleanup()
+
+    def make_task(self, **overrides):
+        fields = {
+            "id": 1,
+            "original_url": "https://weibo.com/5890077522/RuJDgqAIR",
+            "stable_id": "weibo:RuJDgqAIR",
+            "canonical_url": "https://weibo.com/detail/RuJDgqAIR",
+            "report_type": "不实信息/冒充新闻当事方",
+            "explanation": "该内容冒充新闻当事方传播不实信息",
+            "evidence": "https://example.com/evidence",
+            "material_hash": "hash",
+            "state": "confirmed",
+            "previous_task_id": None,
+            "unlock_reason": None,
+            "receipt_id": None,
+            "error_code": None,
+            "evidence_image": None,
+            "unknown_reviewed_at": None,
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "submitted_at": None,
+        }
+        fields.update(overrides)
+        return Task(**fields)
+
+    async def make_adapter(self, submit_enabled=True, **kwargs):
+        self.counter = getattr(self, "counter", 0) + 1
+        adapter = WeiboAdapter(
+            base_url="http://127.0.0.1:{0}".format(self.port),
+            profile_dir=self.temp_root / ("profile-" + str(self.counter)),
+            headless=True,
+            executable_path=chromium_executable(),
+            submit_enabled=submit_enabled,
+            receipt_timeout_ms=1500,
+            action_timeout_ms=4000,
+            **kwargs
+        )
+        self.addAsyncCleanup(adapter.close)
+        return adapter
+
+    async def test_success_submits_once_and_parses_receipt(self):
+        adapter = await self.make_adapter()
+        calls = []
+        result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: calls.append("clicked"))
+        self.assertEqual(result.outcome, "submitted")
+        self.assertEqual(calls, ["clicked"])
+        self.assertEqual(adapter.click_count, 1)
+        self.assertIn("type=1", result.receipt_id)
+        self.assertIn("from=99", result.receipt_id)
+        self.assertIn("cat=", result.receipt_id)
+        self.assertTrue(result.evidence_image)
+
+    async def test_missing_receipt_is_unknown_without_replay(self):
+        adapter = await self.make_adapter(extra_query={"scenario": "no-receipt"})
+        result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "unknown")
+        self.assertEqual(result.error_code, "no_receipt")
+        self.assertEqual(adapter.click_count, 1)
+        self.assertEqual(adapter.call_count, 1)
+
+    async def test_captcha_pauses_the_queue(self):
+        adapter = await self.make_adapter(extra_query={"scenario": "captcha"})
+        result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "failed")
+        self.assertEqual(result.error_code, "captcha")
+        self.assertTrue(result.pause)
+        self.assertEqual(adapter.click_count, 0)
+
+    async def test_login_expired_pauses_the_queue(self):
+        adapter = await self.make_adapter(extra_query={"scenario": "login-expired"})
+        result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "failed")
+        self.assertEqual(result.error_code, "login_expired")
+        self.assertTrue(result.pause)
+        self.assertEqual(adapter.click_count, 0)
+
+    async def test_selector_drift_pauses_the_queue(self):
+        adapter = await self.make_adapter(extra_query={"scenario": "selector-drift"})
+        result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "failed")
+        self.assertEqual(result.error_code, "selector_drift")
+        self.assertTrue(result.pause)
+        self.assertEqual(adapter.click_count, 0)
+
+    async def test_empty_explanation_never_clicks(self):
+        adapter = await self.make_adapter()
+        with self.assertRaises(PreSubmitError):
+            await adapter.submit(self.make_task(explanation=""), self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(adapter.click_count, 0)
+
+    async def test_real_auth_button_is_accepted(self):
+        adapter = await self.make_adapter()
+        task = self.make_task(report_type="不实信息/造谣传谣", evidence="https://example.com/evidence")
+        result = await adapter.submit(task, self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "submitted")
+
+    async def test_real_auth_denied_pauses(self):
+        adapter = await self.make_adapter(extra_query={"scenario": "auth-denied"})
+        task = self.make_task(report_type="不实信息/造谣传谣")
+        result = await adapter.submit(task, self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "failed")
+        self.assertEqual(result.error_code, "real_auth_required")
+        self.assertTrue(result.pause)
+        self.assertEqual(adapter.click_count, 0)
+
+    async def test_evidence_file_is_uploaded_by_path(self):
+        adapter = await self.make_adapter()
+        evidence = self.temp_root / "evidence.png"
+        evidence.write_bytes(b"png")
+        task = self.make_task(report_type="违规营销/违规有奖活动", evidence=str(evidence))
+        result = await adapter.submit(task, self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "submitted")
+        self.assertIn("upload=evidence.png", result.receipt_id)
+
+    async def test_post_click_error_is_unknown_and_not_replayed(self):
+        adapter = await self.make_adapter()
+        button = FakeButton(error=PlaywrightError("boom"))
+        page = FakePage()
+
+        async def fake_prepare(task, artifact_dir):
+            return page, button, {"rid": "RuJDgqAIR"}
+
+        adapter._prepare = fake_prepare
+        calls = []
+        result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: calls.append("clicked"))
+        self.assertEqual(result.outcome, "unknown")
+        self.assertEqual(result.error_code, "post_submit_error")
+        self.assertEqual(calls, ["clicked"])
+        self.assertEqual(button.clicks, 1)
+
+    async def test_replica_keeps_submit_disabled_without_explanation(self):
+        adapter = await self.make_adapter()
+        page = await adapter._ensure_page()
+        await page.goto("http://127.0.0.1:{0}/reportspam".format(self.port))
+        await page.locator("li[node-type=classNode][title='不实信息']").click()
+        await page.locator("li[node-type=tagNode][tag_id='504']").click()
+        await page.locator("[node-type=continueReportBtn] button").click()
+        await page.locator("input[name=chk]").check()
+        await page.wait_for_timeout(200)
+        button = page.locator("a.mod-btn[node-type=subBtn]")
+        self.assertEqual(await button.get_attribute("action-type"), "warn")
+
+
+class WeiboAdapterUnitTest(unittest.TestCase):
+    def test_parse_report_chain_accepts_two_or_three_parts(self):
+        self.assertEqual(parse_report_chain("不实信息/造谣传谣"), ["不实信息", "造谣传谣"])
+        self.assertEqual(parse_report_chain("不实信息/造谣传谣/补充"), ["不实信息", "造谣传谣", "补充"])
+        with self.assertRaises(PreSubmitError):
+            parse_report_chain("不实信息")
+        with self.assertRaises(PreSubmitError):
+            parse_report_chain("a/b/c/d")
+
+    def test_status_id_of_uses_canonical_target(self):
+        self.assertEqual(status_id_of("https://weibo.com/5890077522/RuJDgqAIR"), "RuJDgqAIR")
+        with self.assertRaises(PreSubmitError):
+            status_id_of("https://example.com/not-weibo")
+
+
+if __name__ == "__main__":
+    unittest.main()

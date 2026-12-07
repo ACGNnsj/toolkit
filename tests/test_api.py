@@ -60,8 +60,8 @@ class ApiTest(unittest.TestCase):
             self.assertFalse(self.thread.is_alive(), "uvicorn did not stop")
         self.temp.cleanup()
 
-    def start_app(self, outcomes=()):
-        self.submitter = FakeSubmitter(outcomes)
+    def start_app(self, outcomes=(), submitter=None):
+        self.submitter = submitter if submitter is not None else FakeSubmitter(outcomes)
         self.store = SQLiteStore(self.root / "report.sqlite3")
         self.service = ReportService(
             self.store,
@@ -204,6 +204,24 @@ class ApiTest(unittest.TestCase):
             (self.root / "artifacts" / persisted.evidence_image).read_bytes(),
             b"local fixture evidence",
         )
+
+    def test_real_mode_blocks_execute_until_submit_enabled(self):
+        from weibo_report.weibo_adapter import WeiboAdapter
+
+        adapter = WeiboAdapter(
+            profile_dir=self.root / "profile",
+            headless=True,
+            submit_enabled=False,
+        )
+        self.start_app(submitter=adapter)
+        task = self.confirm(self.import_one())
+        status, body = self.post("/api/execute", {"task_id": task["id"]})
+        self.assertEqual(status, 409)
+        self.assertIn("真实提交未启用", body["detail"])
+        self.assertEqual(adapter.call_count, 0)
+        self.assertEqual(adapter.click_count, 0)
+        self.assertEqual(self.store.get_task(task["id"]).state, "confirmed")
+        self.assertEqual(self.request("GET", "/api/health")[1]["mode"], "real")
 
     def test_non_object_json_bodies_return_400(self):
         self.start_app()

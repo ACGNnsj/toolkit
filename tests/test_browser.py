@@ -78,7 +78,7 @@ class BrowserFlowTest(unittest.TestCase):
         self.owner = SessionOwner(
             fixture_base_url=self.base_url,
             profile_dir=self.root / "profile",
-            headless=False,
+            headless=True,
             executable_path=self.executable,
             receipt_timeout_ms=1200,
         )

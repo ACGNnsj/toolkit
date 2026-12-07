@@ -1,6 +1,6 @@
 # toolkit
 
-Windows 本机、单用户、单账号的微博举报辅助工具。当前分支交付 **P3 提交保护、单实例与完整本地 fixture 闭环**：从 URL 导入、材料确认到程序执行当前一条，全程只访问本地 fixture，**真实微博提交禁用**。
+Windows 本机、单用户、单账号的微博举报辅助工具。当前分支交付 **P4 真实站点适配器**：默认仍是只访问本地 fixture 的本地闭环；显式打开真实模式后，程序按操作者逐条确认的当前一条驱动微博普通投诉表单并保存回执。
 
 ## 当前边界
 
@@ -11,7 +11,9 @@ Windows 本机、单用户、单账号的微博举报辅助工具。当前分支
 - Windows Local 命名互斥体阻止第二实例创建数据目录、profile 或 worker。
 - 每次提交都有 attempt 审计；clicked_at 独立事务提交成功后才允许浏览器点击，点击后异常一律 unknown，禁止自动重放。
 - 实际点击至少间隔 60 秒；每个配置时区自然日明确成功 100 条后立即暂停。
-- 不访问真实微博，不登录账号，不执行真实举报。P4 的真实站点适配不在当前交付内。
+- 默认不访问真实微博、不登录账号、不执行真实举报；真实站点访问必须显式打开 WEIBO_MODE=real，真实点击还必须额外打开 WEIBO_REAL_SUBMIT=1。
+- 真实模式只使用操作者自己已登录的账号和自己提供的公开微博 URL；不做搜索采集、不并发、不多账号。
+- 真实站点普通投诉只有两级可点标签（一级类型 → 具体原因），真实回执是成功页 URL，没有回执编号。
 - 运行数据写入 data/，证据等产物写入 artifacts/；数据库和 API 只使用证据相对文件名，运行文件均被 Git 忽略。
 
 ## 环境准备
@@ -55,6 +57,8 @@ $env:PYTHONPATH = "src"
 - WEIBO_CHROMIUM_EXECUTABLE：指定 Chromium 可执行文件。
 - WEIBO_PORT：改变 loopback 服务端口，默认 8000。
 - WEIBO_TIMEZONE：每日限额的 UTC 偏移，例如 +08:00；默认使用系统时区。
+- WEIBO_MODE=real：切换到真实站点适配器；默认 fixture。
+- WEIBO_REAL_SUBMIT=1：允许真实模式执行真实点击；默认关闭。
 
 健康检查 http://127.0.0.1:8000/api/health 应返回：
 
@@ -85,6 +89,40 @@ $env:PYTHONPATH = "src"
 
 fixture 还包含 https://example.invalid/must-be-blocked.png，用于验证外部网络守护。
 
+## 真实站点模式（默认关闭）
+
+真实模式只在操作者确有自己的举报需求时使用，并且始终是“操作者逐条确认，程序只提交当前这一条”。
+
+前置条件：
+
+- 操作者用自己的微博账号在可见 Chromium 中登录（登录与验证码由操作者自己处理，程序不绕过）。
+- 把登录态 cookie 导出为 JSON（数组，或 {"cookies": [...]}）放到 data/session/weibo-cookies.json；data/ 已被 Git 忽略，不要提交这份文件。
+
+启动：
+
+~~~powershell
+$env:PYTHONPATH = "src"
+$env:WEIBO_MODE = "real"
+$env:WEIBO_REAL_SUBMIT = "1"   # 不设置则真实点击被拒绝
+.venv\Scripts\python.exe -m weibo_report
+~~~
+
+操作要点：
+
+- 举报类型写成“一级类型/具体原因”，例如“不实信息/造谣传谣”；真实表单只有两级可点标签，第三段具体原因只存在于标签文案里。
+- 说明写在可见的说明框，要求非空、不等于提示语、不超过 140 字。
+- 部分原因要求上传证据图片，部分原因要求填写参考来源链接，两者互斥；同时要求两种时适配器会停在提交前，交人工处理。
+- 真实回执没有编号：任务保存成功页 URL（https://service.account.weibo.com/success?...），type、from、cat 三个参数齐备才算明确成功。
+- 平台禁止投诉自己的微博；遇到这类拒绝会按选择器漂移暂停队列，不会猜测点击。
+- 普通投诉之外的专门权益与侵权流程不在本适配器范围。
+
+只读探测（填写表单并截图，永远不点提交）：
+
+~~~powershell
+$env:PYTHONPATH = "src"
+.venv\Scripts\python.exe -m weibo_report.probe --url "https://weibo.com/<uid>/<mblogid>" --type "不实信息/造谣传谣" --explanation "说明文字" --headless
+~~~
+
 ## 运行测试
 
 ~~~powershell
@@ -93,10 +131,10 @@ fixture 还包含 https://example.invalid/must-be-blocked.png，用于验证外�
 
 测试使用标准库 unittest，并实际启动、请求和关闭 loopback uvicorn 与真实 Chromium，不需要额外测试框架或真实网络目标。受限环境若出现 playwright-artifacts EPERM，可将 TEMP 和 TMP 指向仓库内的 artifacts/test-tmp 后重跑。
 
-2026-11-27 验证：78 项测试通过，Chromium 149.0.7827.55；除完整 UI 闭环外，还覆盖点击调用异常防重放、浏览器启动失败资源清理、非对象请求体校验、不可操作控件、严格任务 ID、UTF-8 BOM、每任务独立重试、相对证据路径、点击审计失败、跨午夜限额、真实强杀恢复、第二进程零副作用和敏感错误脱敏。重试由已提交的 clicked_at 决定，日限由 SQLite julianday 统一时间坐标后计算。
+2026-12-07 验证：92 项测试通过，Chromium 149.0.7827.55；除完整 UI 闭环外，还覆盖点击调用异常防重放、浏览器启动失败资源清理、非对象请求体校验、不可操作控件、严格任务 ID、UTF-8 BOM、每任务独立重试、相对证据路径、点击审计失败、跨午夜限额、真实强杀恢复、第二进程零副作用和敏感错误脱敏；P4 新增真实适配器契约测试（两级标签链、说明为空时禁用提交、成功页回执解析、验证码与登录失效暂停、选择器漂移暂停、点击后异常转 unknown 且不重放）。重试由已提交的 clicked_at 决定，日限由 SQLite julianday 统一时间坐标后计算。
 
 UI 冒烟截图：[P2 成功闭环](docs/evidence/p2-ui-success.png)。
 
 ## 后续阶段
 
-P4 真实站点适配仍需按 docs/specs/weibo-batch-report-route.md 单独验证；当前不得启用真实提交，也不得复用系统浏览器配置。
+P4 已按 docs/specs/weibo-batch-report-route.md 的 10.3 节完成真实站点验证；仍未核实的公开频率阈值、附件限制和平台受理结果保留为已知边界。P5（Windows 打包）仍需单独评审。

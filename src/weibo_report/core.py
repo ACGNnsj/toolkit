@@ -84,6 +84,17 @@ def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
+def redact_sensitive(value):
+    cleaned = str(value)
+    for pattern in (
+        r"(?i)(cookie\s*:\s*)[^\r\n]+",
+        r"(?i)(authorization\s*:\s*)[^\r\n]+",
+        r"(?i)(password\s*=\s*)[^\s&]+",
+    ):
+        cleaned = re.sub(pattern, lambda match: match.group(1) + "[REDACTED]", cleaned)
+    return cleaned
+
+
 def material_hash(report_type: str, explanation: str, evidence: str) -> str:
     payload = json.dumps(
         [report_type, explanation, evidence],

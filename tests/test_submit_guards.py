@@ -335,6 +335,8 @@ class SubmitGuardTest(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         try:
             deadline = time.monotonic() + 15
@@ -380,6 +382,7 @@ class SubmitGuardTest(unittest.TestCase):
         env["WEIBO_FIXTURE_BASE_URL"] = f"http://{DEFAULT_HOST}:{first_port}"
         env["WEIBO_HEADLESS"] = "1"
         env["WEIBO_PORT"] = str(first_port)
+        env["PYTHONIOENCODING"] = "utf-8"
         first = subprocess.Popen(
             [sys.executable, "-m", "weibo_report"],
             cwd=ROOT,
@@ -387,6 +390,8 @@ class SubmitGuardTest(unittest.TestCase):
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
         second = None
         try:
@@ -415,6 +420,8 @@ class SubmitGuardTest(unittest.TestCase):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
             )
             try:
                 _, stderr = second.communicate(timeout=8)

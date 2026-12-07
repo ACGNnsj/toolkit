@@ -2,6 +2,7 @@
 
 - 状态：已审定（用户于 2026-11-26 批准）
 - 日期：2026-11-26
+- 修订：2026-12-07 追加第 10.3 节真实站点实测结论与回执口径（见 #14）
 - 地图：[ #1 微博批量举报程序技术路线](https://github.com/ACGNnsj/toolkit/issues/1)
 - 目标读者：实施、测试与后续维护人员
 - 目的地：形成可直接拆分实施任务的技术路线，而不是已经接入真实微博的完成产品
@@ -35,6 +36,7 @@
 | 提交执行者 | 逐条人工确认后，由程序只提交当前这一条 | [#6](https://github.com/ACGNnsj/toolkit/issues/6) |
 | 状态与去重 | 最小状态机；按稳定微博 ID 去重；再次举报须新证据和人工解锁 | [#8](https://github.com/ACGNnsj/toolkit/issues/8) |
 | 闭环可行性 | 本地 fixture 已跑通导入、确认、提交、回执、恢复与防重放 | [#2](https://github.com/ACGNnsj/toolkit/issues/2) |
+| 真实站点普通投诉 | 两级标签链路（class → tag）；回执是成功页 URL，没有回执编号 | [#14](https://github.com/ACGNnsj/toolkit/issues/14) |
 
 原型位于 prototype-report-loop 分支的 .scratch/weibo-batch-report-route/prototype/，提交为 5f0be1af7df1393a9af049f9506097c212e96945。父代理独立复跑 .venv/Scripts/python.exe -m unittest discover -s tests -v，结果为 **Ran 16 tests in 17.761s — OK**。
 
@@ -89,6 +91,10 @@ ReportSubmitter 边界
 - 真实站点不使用本地 fixture 的 URL 参数或假回执逻辑。
 - 真实适配器在点击前验证目标身份、登录状态、表单和关键控件；无法可靠识别时停止，不做猜测性点击。
 - 真实站点的选择器、字段和回执解析只能来自受控页面证据，不从原型反推。
+- 真实站点实测确认的表单契约：投诉入口是 service.account.weibo.com/reportspam?rid=<mblogid>&type=1；页面只有两级可点标签（li[node-type=classNode] → li[node-type=tagNode]），所谓“具体原因三级”只存在于二级标签的 tip_str 文案；选中二级标签后要先点“继续投诉”展开说明与细则勾选区；说明写在 textarea[node-type=textEl]，要求非空、不等于 placeholder、不超过 140 字；实名授权状态字段是 input[node-type=userRealAuthVal]（真实页面没有 id）；提交控件是 a.mod-btn[node-type=subBtn]，只有 action-type=submit 才表示可以提交。
+- 真实站点的证据字段有两种互斥形态：部分原因要求上传证据图片（#file），部分原因要求填写参考来源链接（#originalUrlTextEl）；同一原因同时要求两者时必须停在提交前交给人工处理。
+- 真实站点不返回回执编号：成功回执是 service.account.weibo.com/success 页面 URL，携带 type、from、cat 三个参数；receipt_id 保存该完整 URL，判定成功需要同时满足路径以 /success 结尾且三个参数齐备。
+- 投诉自己的微博会被平台拒绝（页面显示“投诉失败……目前无法投诉自己”），此时按选择器漂移暂停，不得猜测点击。
 
 ### 4.4 SQLite 与文件证据库
 
@@ -109,7 +115,7 @@ ReportSubmitter 边界
 | report_type / explanation / evidence | 当前举报材料 |
 | state | pending_review / confirmed / submitting / submitted / failed / unknown |
 | previous_task_id | 再次举报关联的旧任务 |
-| receipt_id / error_code | 明确回执或结构化错误 |
+| receipt_id / error_code | 明确回执（真实站点为成功页 URL）或结构化错误 |
 | evidence_image | 结果截图等证据路径 |
 | created_at / updated_at / submitted_at | UTC 时间戳 |
 
@@ -211,6 +217,14 @@ pending_review → confirmed → submitting
 
 真实适配器在 1–3 取得入口、字段和异常证据后即可实施，但只能以禁用真实提交的方式验收。第 4 步取得合法真实任务的字段/回执证据并验证解析后，才允许对后续任务启用真实提交；第 4 步不是用虚假数据换取测试通过的理由。
 
+### 10.3 真实站点实测结论（2026-12-07）
+
+- 只读观察与表单核对：操作者本人在可见浏览器登录后，目标微博 https://weibo.com/5890077522/RuJDgqAIR 的投诉入口解析为 https://service.account.weibo.com/reportspam?rid=RuJDgqAIR&type=1；隐藏域 #extra_data 给出数字 mid（5373252546337693）、操作者 uid 与被投诉作者 r_uid。base62 的 mblogid 与数字 mid 指向同一条微博，URL 的 rid 可直接使用 mblogid。
+- 适配器预审：只读探测在不点击提交的前提下，成功选中“不实信息/造谣传谣”（class_id=5、tag_id=505）、填写说明、勾选细则、触发实名授权并让提交按钮进入 action-type=submit，截图留证。
+- 受控真实提交：按操作者提供的公开微博 URL 与选定原因，由程序在点击前持久化 clicked_at，随后完成一次真实提交，取得成功页回执 https://service.account.weibo.com/success?type=1&from=19999&cat=5；任务状态 submitted，提交尝试审计为 started_at → clicked_at → finished_at 且 outcome=submitted，证据截图落盘。
+- 结论：普通“投诉”流程的真实表单字段、提交按钮与回执形态已核实，可以作为真实适配器的事实来源。平台是否受理投诉以及后续处置结果不由本工具判定，只能由操作者在“我的投诉”或私信中跟踪。
+- 仍未核实：公开数值频率阈值、附件大小与格式限制、同一目标的重复投诉处置，以及普通投诉之外的专门权益与侵权流程。
+
 ## 11. 实施拆分与验收
 
 | 阶段 | 交付 | 验收 |
@@ -219,7 +233,7 @@ pending_review → confirmed → submitting
 | P1 领域与存储 | URL 规范化、任务/尝试/事件表、状态机、去重、恢复 | 核心单元测试覆盖全部迁移和恢复 |
 | P2 本地闭环 | 原生 UI、fixture、SessionOwner、截图与回执 | 原型 16 项及新增浏览器测试全绿 |
 | P3 保护策略 | Windows 跨进程单实例锁、60 秒间隔、每日 100、点击边界持久化、提交前一次重试、暂停与人工解锁 | 副作用边界、双进程和审计测试全绿 |
-| P4 真实站点探针与适配 | 只读和表单证据、真实适配器字段映射、默认禁用的真实提交开关 | 完成真实验证 1–3 后可实施适配器；合法真实任务验证回执前不得启用提交 |
+| P4 真实站点探针与适配 | 只读和表单证据、真实适配器字段映射、默认禁用的真实提交开关 | 已完成：只读探测、字段映射与一次真实自动提交回执验证（见 10.3）；真实提交开关默认关闭，需显式开启 |
 | P5 可选打包 | PyInstaller 或等价 Windows 打包探针 | 单独评审；不阻塞本地开发版 |
 
 P0–P3 是可独立验收的本地 MVP；P4 决定能否启用真实微博提交；P5 不属于首版必要路径。工作量估算应在 P4 前按本地 MVP 与真实适配器分开，避免把未知页面工作误算成已完成。
@@ -228,7 +242,7 @@ P0–P3 是可独立验收的本地 MVP；P4 决定能否启用真实微博提�
 
 | 风险/缺口 | 处理 |
 |---|---|
-| 普通表单、附件、最终弹窗和回执未核实 | P4 只读/表单探针先行；未通过不得启用真实提交 |
+| 普通表单字段与回执未核实 | 已于 2026-12-07 实测核实（见 10.3）；附件限制、专门权益流程与平台受理结果仍未核实 |
 | 平台对重复投诉和自动化行为有限制 | 稳定 ID 去重、人工确认、保守限速、日限和暂停；不保证平台受理 |
 | 页面更新导致选择器失效 | 失败关闭、保存证据、暂停队列；维护策略待首次真实变化后评审 |
 | 提交后结果不明 | unknown 禁止自动重试，人工查询平台结果 |
@@ -244,7 +258,7 @@ P0–P3 是可独立验收的本地 MVP；P4 决定能否启用真实微博提�
 
 - 上述组件、数据、状态、浏览器边界、限速暂停、审计、测试和实施顺序得到用户确认。
 - 本地 fixture 的 16 项原型测试及新增实施门禁保持可重复通过。
-- 真实微博未知项被明确保留为 P4 门禁，不以 fixture 结果替代真实站点证据。
+- 真实微博普通投诉表单与回执已由 2026-12-07 的真实站点实测补齐；附件限制、频率阈值与平台受理结果继续保留为已知边界。
 - 后续实施票能够直接引用本文档拆分，而不需要重新决定技术栈、提交执行者、状态机或去重原则。
 
 ## 14. 参考材料
