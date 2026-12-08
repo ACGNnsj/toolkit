@@ -8,6 +8,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 
 import uvicorn
 
@@ -700,6 +701,138 @@ class ApiTest(unittest.TestCase):
         })
         self.assertEqual(status, 200, confirmed)
         self.assertEqual(confirmed["state"], "confirmed")
+
+    def test_collect_reports_the_drafting_engine(self):
+        from weibo_report.collector import CollectedPost
+
+        class StubCollector:
+            coverage_note = ""
+
+            async def collect(self, account, **kwargs):
+                return [
+                    CollectedPost(
+                        "https://weibo.com/5890077522/RuJDgqAIR",
+                        "RuJDgqAIR",
+                        "2026-12-01T10:00:00+08:00",
+                        "刷单兼职日结，加微信领任务",
+                        None,
+                        "5890077522",
+                    )
+                ]
+
+            async def close(self):
+                return None
+
+        self.collector = StubCollector()
+        with mock.patch.dict(os.environ, {"WEIBO_LLM_DISABLE": "1"}):
+            self.start_app()
+            status, result = self.post("/api/collect", {"account": "5890077522", "days": 90})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["drafter"]["engine"], "keyword")
+        self.assertEqual(result["tasks"][0]["report_type"], "诈骗信息/兼职诈骗")
+
+    def collect_with_model(self, base_url):
+        from weibo_report.collector import CollectedPost
+
+        class StubCollector:
+            coverage_note = ""
+
+            async def collect(self, account, **kwargs):
+                return [
+                    CollectedPost(
+                        "https://weibo.com/5890077522/RuJDgqAIR",
+                        "RuJDgqAIR",
+                        "2026-12-01T10:00:00+08:00",
+                        "刷单兼职日结，加微信领任务",
+                        None,
+                        "5890077522",
+                    )
+                ]
+
+            async def close(self):
+                return None
+
+        self.collector = StubCollector()
+        env = {
+            "WEIBO_LLM_BASE_URL": base_url,
+            "WEIBO_LLM_API_KEY": "sk-test-key",
+            "WEIBO_LLM_MODEL": "stub-model",
+            "WEIBO_LLM_TIMEOUT": "5",
+        }
+        with mock.patch.dict(os.environ, env):
+            os.environ.pop("WEIBO_LLM_DISABLE", None)
+            self.start_app()
+            return self.post("/api/collect", {"account": "5890077522", "days": 90})
+
+    def test_a_configured_model_drafts_the_reason(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        draft = json.dumps({
+            "report_type": "诈骗信息/兼职诈骗",
+            "quote": "刷单兼职日结",
+            "explanation": "疑似兼职诈骗，请站方核实处理。",
+            "confidence": "high",
+        }, ensure_ascii=False)
+        body = json.dumps({"choices": [{"message": {"content": draft}}]}).encode("utf-8")
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                return None
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base_url = "http://127.0.0.1:{0}/v1".format(server.server_address[1])
+
+        status, result = self.collect_with_model(base_url)
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["drafter"]["engine"], "llm")
+        self.assertEqual(result["drafter"]["drafted"], 1)
+        self.assertEqual(result["drafter"]["fallback"], 0)
+        task = result["tasks"][0]
+        self.assertEqual(task["report_type"], "诈骗信息/兼职诈骗")
+        self.assertIn("规则=llm:stub-model", task["proposal_notes"])
+        self.assertIn("命中=刷单兼职日结", task["proposal_notes"])
+
+    def test_an_unreachable_model_falls_back_to_the_keywords(self):
+        status, result = self.collect_with_model(
+            "http://127.0.0.1:{0}/v1".format(free_port())
+        )
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["drafter"]["engine"], "llm")
+        self.assertEqual(result["drafter"]["fallback"], 1)
+        task = result["tasks"][0]
+        self.assertEqual(task["report_type"], "诈骗信息/兼职诈骗")
+        self.assertIn("规则=fraud-parttime", task["proposal_notes"])
+        self.assertIn("已回退关键词规则", task["proposal_notes"])
+
+    def test_a_broken_model_config_is_reported_not_crashed(self):
+        class StubCollector:
+            coverage_note = ""
+
+            async def collect(self, account, **kwargs):
+                return []
+
+            async def close(self):
+                return None
+
+        broken = self.root / "llm.json"
+        broken.write_text("{not json", encoding="utf-8")
+        self.collector = StubCollector()
+        self.start_app()
+        with mock.patch.dict(os.environ, {"WEIBO_LLM_CONFIG": str(broken)}):
+            status, result = self.post("/api/collect", {"account": "5890077522", "days": 90})
+        self.assertEqual(status, 409, result)
+        self.assertIn("模型配置无法解析", result["detail"])
 
 
 if __name__ == "__main__":

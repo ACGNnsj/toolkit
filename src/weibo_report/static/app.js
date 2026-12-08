@@ -121,8 +121,15 @@ $('#collect-button').addEventListener('click', () => action(async () => {
     });
     const proposed = result.tasks.filter((task) => task.report_type).length;
     const note = result.coverage_note ? '；' + result.coverage_note : '';
+    // Say which drafter actually ran: a silent fallback is how a keyword hit
+    // gets mistaken for a model judgement.
+    const drafter = result.drafter || {};
+    const engine = drafter.engine === 'llm'
+      ? '；拟定引擎 ' + drafter.model + '（模型拟定 ' + drafter.drafted + ' 条，判定无可投诉 '
+        + drafter.declined + ' 条，回退关键词 ' + drafter.fallback + ' 条）'
+      : '；拟定引擎 关键词规则';
     $('#collect-status').textContent =
-      '抓取 ' + result.tasks.length + ' 条，已拟定 ' + proposed + ' 条，待人工确认' + note;
+      '抓取 ' + result.tasks.length + ' 条，已拟定 ' + proposed + ' 条，待人工确认' + engine + note;
   } finally {
     button.disabled = false;
   }

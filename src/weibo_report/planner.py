@@ -1,15 +1,20 @@
 """Propose a complaint reason for one collected post.
 
-The planner is deliberately a small, auditable keyword scorer: it never
-guesses silently. Every proposal carries the rule that matched, and a post
-that matches nothing comes back with an empty report_type so the operator has
-to choose instead of inheriting a made-up reason.
+Two drafters share one table of report types: a keyword scorer that only
+reports what it literally matched, and an optional chat model that may judge a
+post the keywords miss. Both are auditable and both stay advisory: every
+proposal names the rule or model behind it, a post that nothing matched comes
+back with an empty report_type so the operator has to choose, and nothing is
+submitted without an explicit confirmation.
 """
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+
+from . import llm
 
 MAX_EXPLANATION_LENGTH = 140
 DEFAULT_EXPLANATION = "该内容存在违规嫌疑，请站方核实处理。"
@@ -226,3 +231,177 @@ def _best(scores, repost_of):
     return Proposal(
         rule.report_type, explanation, confidence, hits, tuple(notes), rule.key
     )
+
+LLM_RULE_KEY_PREFIX = "llm:"
+MAX_QUOTE_LENGTH = 60
+FALLBACK_NOTE = "已回退关键词规则"
+
+LLM_SYSTEM_PROMPT = """你是微博投诉理由的拟定助手。只做判断和填表，不评价作者，不推测动机。
+
+可选投诉类型（必须逐字选自下表，不得自造）：
+{types}
+
+判断规则：
+1. 只有正文里存在可以指认的违规内容时才选类型。只是情绪表达、立场分歧、单纯的转发转评、看不出违规，一律让 report_type 为空字符串。
+2. quote 必须逐字照抄正文中连续出现的一小段（最多 60 字），用它证明你的判断；正文里找不到就留空。
+3. explanation 不超过 140 字，只说明这条内容违反了什么，不要编造正文里没有的事实，不要写作者是谁。
+4. 只输出一个 JSON 对象，前后不要有任何别的文字：
+{{"report_type": "一级类型/具体原因 或 空字符串", "quote": "正文原句或空字符串", "explanation": "投诉理由", "confidence": "high|medium|low"}}"""
+
+
+def _parse_reply(reply):
+    """Accept a bare JSON object, a fenced one, or one wrapped in chatter."""
+    text = str(reply or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[A-Za-z]*\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("模型回复里没有 JSON 对象")
+    try:
+        data = json.loads(text[start : end + 1])
+    except ValueError as error:
+        raise ValueError("模型回复的 JSON 无法解析") from error
+    if not isinstance(data, dict):
+        raise ValueError("模型回复的 JSON 不是对象")
+    return data
+
+
+def _short(error):
+    text = re.sub(r"\s+", " ", str(error)).strip()
+    return text[:100] or error.__class__.__name__
+
+
+class LlmPlanner:
+    """Draft with the configured model, keeping the keyword scorer as fallback.
+
+    A reply only becomes a proposal when its report type is one the form
+    actually offers and its quote really occurs in the post. A made-up type, a
+    paraphrase passed off as a quote, a timeout or a malformed reply all fall
+    back to the keyword scorer and say why in the notes, so the operator never
+    sees an unverified reason dressed up as a model judgement.
+    """
+
+    def __init__(
+        self,
+        rules=None,
+        config=None,
+        *,
+        chat=None,
+        default_type="",
+        max_quote_length=MAX_QUOTE_LENGTH,
+    ):
+        self.rules = list(rules) if rules is not None else list(DEFAULT_RULES)
+        self.config = config or llm.LlmConfig()
+        self.default_type = default_type
+        self.max_quote_length = max_quote_length
+        self.report_types = tuple(sorted({rule.report_type for rule in self.rules}))
+        self.stats = {"drafted": 0, "declined": 0, "fallback": 0}
+        self._chat = chat or llm.chat
+
+    @property
+    def enabled(self):
+        return self.config.configured
+
+    def summary(self):
+        """What a collect run actually used, for the status line and the audit."""
+        return {
+            "engine": "llm" if self.enabled else "keyword",
+            "model": self.config.model if self.enabled else "",
+            "drafted": self.stats["drafted"],
+            "declined": self.stats["declined"],
+            "fallback": self.stats["fallback"],
+        }
+
+    def prompt(self, text, repost_of=None):
+        """The two chat messages for one post; the type list comes from the form."""
+        types = "\n".join("- " + name for name in self.report_types)
+        body = _normalize(text)[:1000] or "（正文为空）"
+        user = "正文：\n{0}".format(body)
+        if repost_of:
+            user += "\n\n这是一条转发，投诉对象是这条转发本身，判断依据是转发时附带的文字。"
+        return [
+            {"role": "system", "content": LLM_SYSTEM_PROMPT.format(types=types)},
+            {"role": "user", "content": user},
+        ]
+
+    def propose(self, text, repost_of=None) -> Proposal:
+        """One blocking draft: model first when configured, keywords otherwise."""
+        if not self.enabled:
+            return propose_or_default(
+                text, self.rules, repost_of=repost_of, default_type=self.default_type
+            )
+        try:
+            proposal = self._read(
+                self._chat(self.config, self.prompt(text, repost_of)), text, repost_of
+            )
+        except (llm.LlmError, ValueError) as error:
+            self.stats["fallback"] += 1
+            return self._fallback(
+                text, repost_of, "模型拟定失败（{0}）".format(_short(error))
+            )
+        self.stats["drafted" if proposal.report_type else "declined"] += 1
+        return proposal
+
+    def __call__(self, text, repost_of=None):
+        """The collector runs inside the event loop, so the HTTP call gets a thread."""
+        return asyncio.to_thread(self.propose, text, repost_of)
+
+    def _read(self, reply, text, repost_of):
+        data = _parse_reply(reply)
+        # Models like to space out or full-width the separator; the form does not.
+        report_type = re.sub(r"\s*[/／]\s*", "/", str(data.get("report_type") or "")).strip()
+        explanation = str(data.get("explanation") or "").strip()
+        quote = _normalize(data.get("quote"))
+        confidence = str(data.get("confidence") or "").strip().lower()
+        if report_type and report_type not in self.report_types:
+            raise ValueError("模型给出的类型不在表单选项内")
+        if not report_type:
+            notes = ["模型判断该条不属于可投诉类型，请人工核对"]
+            if explanation:
+                notes.append("模型说明=" + explanation[:MAX_EXPLANATION_LENGTH])
+            if repost_of:
+                notes.append("该条为转发，可按转发附带文字判断")
+            return Proposal(
+                "", "", "none", (), tuple(notes), LLM_RULE_KEY_PREFIX + self.config.model
+            )
+        if confidence not in {"high", "medium", "low"}:
+            confidence = "medium"
+        if len(quote) > self.max_quote_length:
+            quote = quote[: self.max_quote_length]
+        if not quote or quote not in _normalize(text):
+            raise ValueError("模型给出的原句在正文里找不到")
+        if not explanation:
+            explanation = DEFAULT_EXPLANATION
+        if len(explanation) > MAX_EXPLANATION_LENGTH:
+            explanation = explanation[: MAX_EXPLANATION_LENGTH - 1] + "…"
+        notes = ["模型=" + self.config.model, "依据=" + quote]
+        if repost_of:
+            notes.append("该条为转发，理由按转发附带文字拟定")
+        return Proposal(
+            report_type,
+            explanation,
+            confidence,
+            (quote,),
+            tuple(notes),
+            LLM_RULE_KEY_PREFIX + self.config.model,
+        )
+
+    def _fallback(self, text, repost_of, why):
+        proposal = propose_or_default(
+            text, self.rules, repost_of=repost_of, default_type=self.default_type
+        )
+        notes = tuple(proposal.notes) + (why + "，" + FALLBACK_NOTE,)
+        return Proposal(
+            proposal.report_type,
+            proposal.explanation,
+            proposal.confidence,
+            proposal.matched,
+            notes,
+            proposal.rule_key,
+        )
+
+
+def build_planner(rules, config=None, *, default_type="", chat=None) -> LlmPlanner:
+    """One drafter per run: the model when configured, the keyword scorer otherwise."""
+    return LlmPlanner(rules, config, chat=chat, default_type=default_type)

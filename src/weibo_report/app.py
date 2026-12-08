@@ -28,7 +28,8 @@ from .core import (
     redact_sensitive,
 )
 from .collector import WeiboCollector, resolve_uid
-from .planner import image_evidence_types, load_rules, propose_or_default
+from .llm import load_config as load_llm_config
+from .planner import build_planner, image_evidence_types, load_rules
 from .weibo_adapter import REAL_REPORT_BASE, WeiboAdapter
 
 STATIC = Path(__file__).resolve().with_name("static")
@@ -371,15 +372,23 @@ def create_app(service=None, owner=None, collector=None):
         # The same rules decide which report types need an uploaded image,
         # so the confirmation gate cannot drift from the drafter.
         service.image_evidence_types = image_evidence_types(rules)
+        # The model is optional and read per request, so adding a key or
+        # switching it off needs no restart; with no key configured the
+        # keyword scorer drafts exactly as before.
+        try:
+            llm_config = load_llm_config(
+                os.environ.get("WEIBO_LLM_CONFIG") or data_dir / "llm.json"
+            )
+        except ValueError as error:
+            raise DomainError("模型配置无法解析：{0}".format(error)) from error
+        drafter = build_planner(rules, llm_config, default_type=default_type)
         tasks = await service.collect_account(
-            account,
-            collector=collector,
-            planner_propose=lambda text, repost_of=None: propose_or_default(
-                text, rules, repost_of=repost_of, default_type=default_type
-            ),
-            days=days,
+            account, collector=collector, planner_propose=drafter, days=days
         )
-        payload = {"tasks": [asdict(task) for task in tasks]}
+        payload = {
+            "tasks": [asdict(task) for task in tasks],
+            "drafter": drafter.summary(),
+        }
         note = str(getattr(collector, "coverage_note", "") or "")
         if note:
             payload["coverage_note"] = note

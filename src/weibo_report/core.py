@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import inspect
 import json
 import re
 import sqlite3
@@ -941,6 +942,11 @@ class ReportService:
             proposal = None
             if planner_propose is not None:
                 proposal = planner_propose(post.text, repost_of=post.repost_of)
+                # A model-backed drafter does network IO, so it hands back an
+                # awaitable instead of blocking the event loop for the whole
+                # account; the keyword scorer still returns a plain Proposal.
+                if inspect.isawaitable(proposal):
+                    proposal = await proposal
             task = self.store.import_collected(
                 post.url,
                 report_type=proposal.report_type if proposal else "",
