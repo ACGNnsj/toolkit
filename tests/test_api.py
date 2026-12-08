@@ -535,6 +535,25 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(status, 200, confirmed)
         self.assertEqual(confirmed["state"], "confirmed")
 
+    def test_collect_reports_a_navigation_that_left_weibo(self):
+        from weibo_report.core import DomainError
+
+        class StubCollector:
+            coverage_note = ""
+
+            async def collect(self, account, **kwargs):
+                raise DomainError("抓取被导航到非微博站点（passport.weibo.com），已停止")
+
+            async def close(self):
+                return None
+
+        self.collector = StubCollector()
+        self.start_app()
+        status, result = self.post("/api/collect", {"account": "5890077522"})
+        self.assertEqual(status, 409, result)
+        self.assertIn("passport.weibo.com", result["detail"])
+        self.assertEqual(self.store.list_tasks(), [])
+
 
 if __name__ == "__main__":
     unittest.main()
