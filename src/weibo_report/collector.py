@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import async_playwright
 
+from .core import DomainError
+
 BEIJING = timezone(timedelta(hours=8))
 DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
 UID_RE = re.compile(r"^\d{5,20}$")
@@ -269,6 +271,23 @@ class WeiboCollector:
     async def _visible_cards(self, page):
         return await page.evaluate(EXTRACT_JS)
 
+    def _assert_weibo_page(self, page):
+        """Stop unless the navigation actually landed on a weibo host.
+
+        A redirect to a login host or to anywhere else would otherwise let
+        the timeline reader parse whatever page it was sent to and queue
+        those cards as this account's posts.
+        """
+        landed = urlsplit(str(getattr(page, "url", "") or ""))
+        host = (landed.hostname or "").lower()
+        if host in PROFILE_HOSTS:
+            return
+        raise DomainError(
+            "抓取被导航到非微博站点（{0}），已停止；请检查网络与登录状态".format(
+                host or "未知"
+            )
+        )
+
     async def collect(
         self,
         account: str,
@@ -281,6 +300,7 @@ class WeiboCollector:
         moment = now or datetime.now(timezone.utc)
         page = await self._ensure_page()
         await page.goto("https://weibo.com/u/{0}".format(uid), wait_until="domcontentloaded")
+        self._assert_weibo_page(page)
         await page.wait_for_timeout(self.scroll_pause_ms)
         collected: dict[str, CollectedPost] = {}
         seen_ids: set[str] = set()

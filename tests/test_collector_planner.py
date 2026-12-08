@@ -219,9 +219,10 @@ class LinkHostTest(unittest.TestCase):
 class FakeScrollPage:
     """Feeds one card frame per scroll and records the scrolls it received."""
 
-    def __init__(self, frames):
+    def __init__(self, frames, url="https://weibo.com/u/5890077522"):
         self.frames = list(frames)
         self.scrolls = 0
+        self.url = url
         self.mouse = self
 
     async def goto(self, *_args, **_kwargs):
@@ -242,10 +243,10 @@ class FakeScrollPage:
 class ScrollStopTest(unittest.IsolatedAsyncioTestCase):
     """Growth is measured on rendered cards, not on parsed posts."""
 
-    def collector_for(self, frames, max_scrolls):
+    def collector_for(self, frames, max_scrolls, url=None):
         from weibo_report.collector import WeiboCollector
 
-        page = FakeScrollPage(frames)
+        page = FakeScrollPage(frames) if url is None else FakeScrollPage(frames, url)
         collector = WeiboCollector(scroll_pause_ms=0)
 
         async def ensure_page():
@@ -253,6 +254,37 @@ class ScrollStopTest(unittest.IsolatedAsyncioTestCase):
 
         collector._ensure_page = ensure_page
         return collector, page, max_scrolls
+
+    async def test_navigation_off_weibo_stops_before_reading_cards(self):
+        from weibo_report.core import DomainError
+
+        frames = [[self.card("AbCdEf01")]]
+        collector, page, _ = self.collector_for(
+            frames, 5, url="https://passport.weibo.com/sso/signin"
+        )
+        with self.assertRaises(DomainError) as caught:
+            await collector.collect("5890077522", max_scrolls=5)
+        self.assertIn("passport.weibo.com", str(caught.exception))
+        self.assertEqual(page.scrolls, 0)
+
+    async def test_navigation_to_a_foreign_site_stops_before_reading_cards(self):
+        from weibo_report.core import DomainError
+
+        frames = [[self.card("AbCdEf01")]]
+        collector, page, _ = self.collector_for(
+            frames, 5, url="https://evil.example/u/5890077522"
+        )
+        with self.assertRaises(DomainError):
+            await collector.collect("5890077522", max_scrolls=5)
+        self.assertEqual(page.scrolls, 0)
+
+    async def test_a_mobile_host_still_counts_as_weibo(self):
+        frames = [[self.card("AbCdEf01")]]
+        collector, _, _ = self.collector_for(
+            frames, 5, url="https://m.weibo.cn/u/5890077522"
+        )
+        posts = await collector.collect("5890077522", max_scrolls=5)
+        self.assertEqual(posts, [])
 
     def card(self, status_id, published="2小时前"):
         return {"times": [published], "links": ["https://weibo.com/5890077522/" + status_id], "text": "x"}
