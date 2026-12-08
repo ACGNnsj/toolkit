@@ -87,6 +87,8 @@ class PublishedAtTest(unittest.TestCase):
         self.assertEqual(parse_published("2026/12/07 17:23"), "2026-12-07T17:23:00+08:00")
         self.assertEqual(parse_published("2026-12-07"), "2026-12-07T00:00:00+08:00")
         self.assertEqual(parse_published("  2026-12-07   17:23 "), "2026-12-07T17:23:00+08:00")
+        self.assertEqual(parse_published("2026/12/07 17:23:45"), "2026-12-07T17:23:45+08:00")
+        self.assertEqual(parse_published("2026/12/07"), "2026-12-07T00:00:00+08:00")
 
 
 class WindowTest(unittest.TestCase):

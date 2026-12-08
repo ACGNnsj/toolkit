@@ -404,10 +404,14 @@ class WeiboAdapter:
             texts = await page.evaluate(NOTICE_JS)
         except PlaywrightError:
             return []
+        # Length alone would drop a real refusal whose notice and its long
+        # explanation share one block, so a block that opens with a marker
+        # is kept whatever its length; only unrelated long bodies are cut.
         return [
             str(text)
             for text in texts or []
             if len(str(text)) <= NOTICE_MAX_LENGTH
+            or str(text).startswith((SELF_REPORT_MARKER, RESTRICTED_MARKER))
         ]
 
     @staticmethod
@@ -431,12 +435,13 @@ class WeiboAdapter:
         # The form settles it: a refusal page never renders the reason list,
         # so a rendered form means the page is submittable no matter what the
         # post body quotes. Only a page without the form is read as a refusal.
+        # Wait out the whole window instead of stopping at the first notice:
+        # a refusal notice can render before the reason list, and a post that
+        # quotes the wording would then be read as a refusal.
         deadline = time.monotonic() + min(3.0, self.action_timeout_ms / 1000)
         while time.monotonic() < deadline:
             if await page.locator(CLASS_SELECTOR).count():
                 return
-            if self._notice_code(await self._notice_texts(page)):
-                break
             await page.wait_for_timeout(150)
         if await page.locator(CLASS_SELECTOR).count():
             return

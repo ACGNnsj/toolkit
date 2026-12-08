@@ -371,6 +371,13 @@ class ImageEvidenceGateTest(unittest.TestCase):
         confirmed = self.service.confirm(task.id, expected_material_hash=task.material_hash)
         self.assertEqual(confirmed.state, "confirmed")
 
+    def test_a_file_that_is_not_an_image_is_not_image_evidence(self):
+        self.service.image_evidence_types = frozenset({"色情低俗/低俗信息"})
+        other = self.root / "notes.txt"
+        other.write_text("not a picture", encoding="utf-8")
+        task = self.queued("色情低俗/低俗信息", str(other))
+        self.assertEqual(self.service.material_problem(task), "image_evidence_required")
+
     def test_a_missing_image_path_is_not_evidence(self):
         self.service.image_evidence_types = frozenset({"色情低俗/低俗信息"})
         task = self.queued("色情低俗/低俗信息", str(self.root / "gone.png"))

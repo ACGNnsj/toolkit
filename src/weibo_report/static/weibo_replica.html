@@ -92,6 +92,27 @@ textarea{width:100%;height:80px;margin:8px 0}
       quote, document.getElementById("root").firstChild
     );
   }
+  if (scenario === "restricted-long-block") {
+    // Real refusal pages put the marker and its long explanation in one
+    // block; a length filter alone would drop it and fall through to
+    // selector drift.
+    document.getElementById("root").innerHTML =
+      '<div class="mod-warp"><p>该内容已被限制展示。该内容目前已被多人投诉，' +
+      '站方综合各方投诉受理建议，已限制该内容在公域场景展示并不主动推荐，' +
+      '感谢你对社区秩序的维护。</p></div>';
+    return;
+  }
+  var slowForm = scenario === "slow-form";
+  if (slowForm) {
+    // The quoted post renders first and the reason list arrives a moment
+    // later: a notice seen before the form is not proof of a refusal.
+    var quoted = document.createElement("div");
+    quoted.className = "post-preview";
+    quoted.innerHTML = "<p>该内容已被限制展示？原帖这么写的。</p>";
+    document.getElementById("root").insertBefore(
+      quoted, document.getElementById("root").firstChild
+    );
+  }
   if (scenario === "target-mismatch") {
     document.getElementById("extra_data").value =
       "url=&type=1&rid=5279606504687637&uid=7750205600&r_uid=5890077522&from=99&getrid=5279606504687637";
@@ -210,6 +231,15 @@ textarea{width:100%;height:80px;margin:8px 0}
   textarea.addEventListener("input", refresh);
   chk.addEventListener("change", refresh);
   setInterval(refresh, 200);
+  if (slowForm) {
+    // Detach after the listeners are bound, so the list keeps working when
+    // it comes back and the page really has no form for the first moment.
+    var firstList = document.querySelector("[node-type=firstClassNode]");
+    classNodes.forEach(function (node) { firstList.removeChild(node); });
+    setTimeout(function () {
+      classNodes.forEach(function (node) { firstList.appendChild(node); });
+    }, 700);
+  }
   submit.addEventListener("click", function (event) {
     event.preventDefault();
     if (scenario === "no-receipt") { return; }

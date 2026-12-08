@@ -25,7 +25,9 @@ DATETIME_FORMATS = (
     "%Y-%m-%d %H:%M",
     "%Y-%m-%d %H:%M:%S",
     "%Y/%m/%d %H:%M",
+    "%Y/%m/%d %H:%M:%S",
     "%Y-%m-%d",
+    "%Y/%m/%d",
 )
 UID_RE = re.compile(r"^\d{5,20}$")
 POST_PATH_RE = re.compile(r"^/(\d{5,20})/([A-Za-z0-9]{6,32})/?$")

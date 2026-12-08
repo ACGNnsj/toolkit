@@ -36,5 +36,31 @@ class DefaultTypeTest(unittest.TestCase):
         self.assertEqual(direct.explanation, via_default.explanation)
 
 
+
+class RulesShapeTest(unittest.TestCase):
+    """A malformed rules file is a configuration error, never a crash."""
+
+    def write(self, payload):
+        import tempfile
+
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        path = Path(self.temp.name) / "rules.json"
+        path.write_text(payload, encoding="utf-8")
+        return path
+
+    def test_a_scalar_document_is_rejected_as_a_value_error(self):
+        from weibo_report.planner import load_rules
+
+        for payload in ("null", "true", "5", '"oops"'):
+            with self.assertRaises(ValueError):
+                load_rules(self.write(payload))
+
+    def test_an_object_without_rules_falls_back_to_the_builtin_table(self):
+        from weibo_report.planner import DEFAULT_RULES, load_rules
+
+        self.assertEqual(load_rules(self.write("{}")), list(DEFAULT_RULES))
+
+
 if __name__ == "__main__":
     unittest.main()

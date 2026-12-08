@@ -469,6 +469,34 @@ class ApiTest(unittest.TestCase):
         finally:
             os.environ.pop("WEIBO_RULES_PATH", None)
 
+    def test_a_scalar_rules_file_still_lets_the_app_start(self):
+        # A rules file holding a bare string, number or null used to make
+        # create_app raise before the server could start; it is a
+        # configuration error, so the app must come up and report it.
+        rules = self.root / "rules.json"
+        rules.write_text('"oops"', encoding="utf-8")
+        os.environ["WEIBO_RULES_PATH"] = str(rules)
+        try:
+            from weibo_report.collector import CollectedPost  # noqa: F401
+
+            class StubCollector:
+                async def collect(self, account, **kwargs):
+                    return []
+
+                async def close(self):
+                    return None
+
+            self.collector = StubCollector()
+            self.start_app()
+            status, result = self.post("/api/collect", {"account": "5890077522"})
+            self.assertEqual(status, 409, result)
+            self.assertIn("规则文件无法解析", result["detail"])
+            status, state = self.request("GET", "/api/state")
+            self.assertEqual(status, 200, state)
+            self.assertEqual(state["tasks"], [])
+        finally:
+            os.environ.pop("WEIBO_RULES_PATH", None)
+
     def test_confirm_batch_leaves_default_proposals_for_manual_review(self):
         from weibo_report.collector import CollectedPost
 

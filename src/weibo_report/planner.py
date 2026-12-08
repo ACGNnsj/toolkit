@@ -149,6 +149,10 @@ def load_rules(path=None):
     if not source.is_file():
         return list(DEFAULT_RULES)
     raw = json.loads(source.read_text(encoding="utf-8"))
+    # A file holding a bare string, number or null is a configuration error,
+    # not a crash: every caller reports ValueError as a 409 and keeps running.
+    if not isinstance(raw, (list, dict)):
+        raise ValueError("rules must be a JSON list or an object with a rules list")
     rules = []
     for item in raw if isinstance(raw, list) else raw.get("rules", []):
         rules.append(

@@ -248,6 +248,24 @@ class WeiboAdapterContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(adapter.click_count, 0)
         self.assertTrue(result.evidence_image)
 
+    async def test_a_refusal_notice_sharing_a_block_with_its_explanation_is_kept(self):
+        # Real refusal pages put the marker and its long explanation in one
+        # block. Dropping it on length would report selector drift instead.
+        adapter = await self.make_adapter(
+            extra_query={"scenario": "restricted-long-block"}
+        )
+        result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.error_code, "already_restricted")
+        self.assertEqual(adapter.click_count, 0)
+
+    async def test_a_notice_seen_before_the_form_is_not_a_refusal(self):
+        # The quoted post renders first and the reason list arrives later.
+        # Judging on the first notice would stop a submittable target.
+        adapter = await self.make_adapter(extra_query={"scenario": "slow-form"})
+        result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "submitted", result.error_code)
+        self.assertEqual(adapter.click_count, 1)
+
     async def test_a_post_quoting_the_refusal_wording_is_still_submittable(self):
         # The reported post body may quote "无法投诉自己" or "该内容已被限制展示".
         # The form is present, so the run must go on; a whole page text match

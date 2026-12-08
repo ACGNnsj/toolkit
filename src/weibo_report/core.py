@@ -80,6 +80,11 @@ class RepeatUnlockError(DomainError):
     pass
 
 
+# Report types marked image_evidence upload this file as a picture, so the
+# evidence has to be a file the form can accept.
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
+
+
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
@@ -875,7 +880,10 @@ class ReportService:
             return "material_incomplete"
         if task.report_type in self.image_evidence_types:
             evidence = str(task.evidence or "").strip()
-            if not evidence or not Path(evidence).is_file():
+            path = Path(evidence)
+            # The form uploads this file as a picture, so any existing file is
+            # not enough: a wrong type would only fail later at the upload.
+            if not evidence or not path.is_file() or path.suffix.lower() not in IMAGE_SUFFIXES:
                 return "image_evidence_required"
         return None
 
