@@ -45,6 +45,7 @@ function taskHtml(task) {
     '<label>说明 <textarea id="explanation-' + id + '" ' + (editable ? '' : 'disabled') + '>' + escapeHtml(task.explanation) + '</textarea></label>' +
     '<label>证据 <textarea id="evidence-' + id + '" ' + (editable ? '' : 'disabled') + '>' + escapeHtml(task.evidence) + '</textarea></label>' +
     (editable ?
+      '<label>上传证据图片 <input type="file" id="evidence-file-' + id + '" accept="image/png,image/jpeg,image/webp"></label>' +
       '<button id="save-' + id + '" data-action="save" data-id="' + id + '" type="button">保存并检查材料</button>' +
       '<span id="material-status-' + id + '" role="status"></span>' +
       '<button id="confirm-' + id + '" data-action="confirm" data-id="' + id + '" type="button">仅确认当前材料</button>' +
@@ -164,6 +165,23 @@ $('#pause-toggle').addEventListener('click', () => action(async () => {
   await api('/api/pause', { paused: !current.paused });
   $('#queue-status').textContent = '队列开关已保存';
 }));
+
+$('#tasks').addEventListener('change', (event) => {
+  const input = event.target.closest('input[type="file"][id^="evidence-file-"]');
+  if (!input || !input.files.length) return;
+  const id = input.id.replace('evidence-file-', '');
+  const file = input.files[0];
+  action(async () => {
+    const response = await fetch('/api/evidence-file?name=' + encodeURIComponent(file.name), {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: await file.arrayBuffer(),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || response.statusText);
+    $('#evidence-' + id).value = data.evidence;
+    await saveMaterial(Number(id));
+    materialSavedId = Number(id);
+  });
+});
 
 $('#tasks').addEventListener('click', (event) => {
   const button = event.target.closest('button[data-action]');

@@ -108,6 +108,19 @@ class ApiTest(unittest.TestCase):
     def post(self, path, body):
         return self.request("POST", path, body)
 
+    def post_bytes(self, path, payload):
+        request = urllib.request.Request(
+            self.base_url + path,
+            data=payload,
+            headers={"Content-Type": "application/octet-stream"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status, decode(response.read())
+        except urllib.error.HTTPError as error:
+            return error.code, decode(error.read())
+
     def import_one(self, mid="AbC123"):
         status, result = self.post("/api/import", {
             "urls": f"https://weibo.com/123/{mid}?fixture=success"
@@ -645,6 +658,48 @@ class ApiTest(unittest.TestCase):
             self.assertEqual(confirmed["state"], "confirmed")
         finally:
             os.environ.pop("WEIBO_RULES_PATH", None)
+
+    def test_a_picked_image_lands_in_the_artifact_store(self):
+        self.start_app()
+        payload = b"\x89PNG\r\n\x1a\n fixture bytes"
+        status, result = self.post_bytes("/api/evidence-file?name=%E6%88%AA%E5%9B%BE.PNG", payload)
+        self.assertEqual(status, 200, result)
+        saved = Path(result["evidence"])
+        self.assertTrue(saved.is_file())
+        self.assertEqual(saved.read_bytes(), payload)
+        self.assertEqual(saved.parent, self.root / "artifacts" / "evidence")
+
+    def test_a_picked_file_that_is_not_an_image_is_refused(self):
+        self.start_app()
+        status, result = self.post_bytes("/api/evidence-file?name=notes.txt", b"text")
+        self.assertEqual(status, 409, result)
+        self.assertIn("png", result["detail"])
+
+    def test_an_empty_upload_is_refused(self):
+        self.start_app()
+        status, result = self.post_bytes("/api/evidence-file?name=shot.png", b"")
+        self.assertEqual(status, 409, result)
+        self.assertIn("为空", result["detail"])
+
+    def test_the_uploaded_image_satisfies_the_image_evidence_gate(self):
+        self.start_app()
+        self.service.image_evidence_types = frozenset({"色情低俗/低俗信息"})
+        task = self.import_one()
+        status, uploaded = self.post_bytes("/api/evidence-file?name=shot.png", b"\x89PNG fixture")
+        self.assertEqual(status, 200, uploaded)
+        status, saved = self.post("/api/material", {
+            "task_id": task["id"],
+            "report_type": "色情低俗/低俗信息",
+            "explanation": "说明",
+            "evidence": uploaded["evidence"],
+        })
+        self.assertEqual(status, 200, saved)
+        status, confirmed = self.post("/api/confirm", {
+            "task_id": task["id"],
+            "expected_material_hash": saved["material_hash"],
+        })
+        self.assertEqual(status, 200, confirmed)
+        self.assertEqual(confirmed["state"], "confirmed")
 
 
 if __name__ == "__main__":

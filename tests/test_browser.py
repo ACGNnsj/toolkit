@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -250,6 +251,30 @@ class BrowserFlowTest(unittest.TestCase):
         expect(self.page.locator("#paused")).to_have_text("是")
         self.page.locator("#pause-toggle").click()
         expect(self.page.locator("#paused")).to_have_text("否")
+
+    def test_the_evidence_picker_uploads_and_saves_a_picture(self):
+        """The browser never reveals a local path, so the picker uploads first."""
+        self.start_app()
+        self.service.image_evidence_types = frozenset({"色情低俗/低俗信息"})
+        self.page.goto(self.base_url)
+        self.page.locator("#url-input").fill("https://weibo.com/123/AbC123?fixture=success")
+        self.page.locator("#import-button").click()
+        card = self.page.locator(".task-card").filter(
+            has_text="https://weibo.com/123/AbC123?fixture=success"
+        )
+        card.wait_for()
+        task_id = card.get_attribute("data-task-id")
+        self.page.locator(f"#report-type-{task_id}").fill("色情低俗/低俗信息")
+        self.page.locator(f"#explanation-{task_id}").fill("浏览器固定说明")
+        picture = self.root / "picked.png"
+        picture.write_bytes(b"\x89PNG\r\n\x1a\n fixture")
+        self.page.set_input_files(f"#evidence-file-{task_id}", str(picture))
+        expect(self.page.locator(f"#evidence-{task_id}")).to_have_value(
+            re.compile(r"evidence[\\/][0-9a-f]{32}\.png")
+        )
+        expect(self.page.locator(f"#material-status-{task_id}")).to_have_text("已保存")
+        self.page.locator(f"#confirm-{task_id}").click()
+        expect(self.page.locator(f"#state-{task_id}")).to_have_text("confirmed", timeout=15000)
 
 
 if __name__ == "__main__":

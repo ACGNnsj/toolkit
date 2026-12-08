@@ -1,6 +1,7 @@
 import csv
 import os
 import re
+import uuid
 from datetime import datetime
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -8,7 +9,7 @@ from io import StringIO
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from fastapi import Body, FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from playwright.async_api import (
@@ -18,6 +19,7 @@ from playwright.async_api import (
 )
 
 from .core import (
+    IMAGE_SUFFIXES,
     DomainError,
     PreSubmitError,
     ReportService,
@@ -30,6 +32,7 @@ from .planner import image_evidence_types, load_rules, propose_or_default
 from .weibo_adapter import REAL_REPORT_BASE, WeiboAdapter
 
 STATIC = Path(__file__).resolve().with_name("static")
+MAX_EVIDENCE_BYTES = 10 * 1024 * 1024
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
 SCENARIOS = {
@@ -391,6 +394,28 @@ def create_app(service=None, owner=None, collector=None):
             evidence=str(body.get("evidence", "")),
         )
         return asdict(task)
+
+    @app.post("/api/evidence-file")
+    async def evidence_file(request: Request, name: str = ""):
+        """Copy an uploaded image into the artifact store and return its path.
+
+        A browser never reveals the local path of a picked file, so the few
+        report types that only accept an uploaded image need this hop before
+        their evidence can point at a real picture.
+        """
+        suffix = Path(str(name)).suffix.lower()
+        if suffix not in IMAGE_SUFFIXES:
+            raise DomainError("证据图片只接受 png/jpg/jpeg/webp")
+        payload = await request.body()
+        if not payload:
+            raise DomainError("证据图片为空")
+        if len(payload) > MAX_EVIDENCE_BYTES:
+            raise DomainError("证据图片超过 10 MB")
+        folder = service.artifact_dir / "evidence"
+        folder.mkdir(parents=True, exist_ok=True)
+        target = folder / (uuid.uuid4().hex + suffix)
+        target.write_bytes(payload)
+        return {"evidence": str(target)}
 
     @app.post("/api/confirm")
     async def confirm(body=Body(...)):
