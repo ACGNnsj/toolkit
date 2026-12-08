@@ -413,6 +413,12 @@ def create_app(service=None, owner=None, collector=None):
             if not all([task.report_type, task.explanation, task.evidence]):
                 skipped.append({"task_id": task_id, "reason": "material_incomplete"})
                 continue
+            if task.proposal_confidence == "default":
+                # A default fallback reason was never matched to the post,
+                # so it has to be reviewed one by one instead of riding
+                # along with a batch.
+                skipped.append({"task_id": task_id, "reason": "default_proposal"})
+                continue
             confirmed.append(
                 asdict(
                     service.confirm(

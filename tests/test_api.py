@@ -469,6 +469,72 @@ class ApiTest(unittest.TestCase):
         finally:
             os.environ.pop("WEIBO_RULES_PATH", None)
 
+    def test_confirm_batch_leaves_default_proposals_for_manual_review(self):
+        from weibo_report.collector import CollectedPost
+
+        class StubCollector:
+            coverage_note = ""
+
+            async def collect(self, account, **kwargs):
+                return [
+                    CollectedPost(
+                        "https://weibo.com/5890077522/RuJDgqAIR",
+                        "RuJDgqAIR",
+                        "2026-12-01T10:00:00+08:00",
+                        "刷单兼职日结，加微信领任务",
+                        None,
+                        "5890077522",
+                    ),
+                    CollectedPost(
+                        "https://weibo.com/5890077522/RuR8hmRNM",
+                        "RuR8hmRNM",
+                        "2026-12-02T10:00:00+08:00",
+                        "今天天气不错，出门走走",
+                        None,
+                        "5890077522",
+                    ),
+                ]
+
+            async def close(self):
+                return None
+
+        self.collector = StubCollector()
+        self.start_app()
+        status, result = self.post("/api/collect", {
+            "account": "5890077522",
+            "default_type": "违规营销/标题党、带节奏",
+        })
+        self.assertEqual(status, 200, result)
+        matched, fallback = result["tasks"]
+        self.assertEqual(matched["proposal_confidence"], "high")
+        self.assertEqual(fallback["proposal_confidence"], "default")
+
+        status, batch = self.post("/api/confirm-batch", {
+            "task_ids": [matched["id"], fallback["id"]],
+        })
+        self.assertEqual(status, 200, batch)
+        self.assertEqual([task["id"] for task in batch["confirmed"]], [matched["id"]])
+        self.assertEqual(
+            batch["skipped"],
+            [{"task_id": fallback["id"], "reason": "default_proposal"}],
+        )
+        self.assertEqual(self.store.get_task(fallback["id"]).state, "pending_review")
+
+        # The operator can still confirm it after reading the fallback reason.
+        status, saved = self.post("/api/material", {
+            "task_id": fallback["id"],
+            "report_type": "违规营销/标题党、带节奏",
+            "explanation": "人工核对后的说明",
+            "evidence": "https://weibo.com/5890077522/RuR8hmRNM",
+        })
+        self.assertEqual(status, 200, saved)
+        status, confirmed = self.post("/api/confirm", {
+            "task_id": fallback["id"],
+            "expected_material_hash": saved["material_hash"],
+        })
+        self.assertEqual(status, 200, confirmed)
+        self.assertEqual(confirmed["state"], "confirmed")
+
 
 if __name__ == "__main__":
     unittest.main()

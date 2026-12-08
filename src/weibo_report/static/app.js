@@ -129,15 +129,22 @@ $('#collect-button').addEventListener('click', () => action(async () => {
 
 $('#confirm-all-button').addEventListener('click', () => action(async () => {
   const pending = current.tasks.filter((task) => task.state === 'pending_review');
-  if (!pending.length) {
-    $('#queue-status').textContent = '没有待确认任务';
+  // A default fallback reason never matched the post, so it must be read
+  // one by one; the batch only takes the proposals that did match.
+  const reviewFirst = pending.filter((task) => task.proposal_confidence === 'default');
+  const batch = pending.filter((task) => task.proposal_confidence !== 'default');
+  if (!batch.length) {
+    $('#queue-status').textContent = reviewFirst.length
+      ? '剩下 ' + reviewFirst.length + ' 条是默认兜底建议，需逐条核对后确认'
+      : '没有待确认任务';
     return;
   }
   const result = await api('/api/confirm-batch', {
-    task_ids: pending.map((task) => task.id),
+    task_ids: batch.map((task) => task.id),
   });
   $('#queue-status').textContent =
-    '已确认 ' + result.confirmed.length + ' 条，跳过 ' + result.skipped.length + ' 条';
+    '已确认 ' + result.confirmed.length + ' 条，跳过 ' + result.skipped.length + ' 条' +
+    (reviewFirst.length ? '；另有 ' + reviewFirst.length + ' 条默认兜底建议需逐条核对' : '');
 }));
 
 $('#run-button').addEventListener('click', () => action(async () => {
