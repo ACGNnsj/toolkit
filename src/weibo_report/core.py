@@ -83,6 +83,25 @@ class RepeatUnlockError(DomainError):
 # Report types marked image_evidence upload this file as a picture, so the
 # evidence has to be a file the form can accept.
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
+# The one gate every confirm path runs, and the message each problem gets.
+MATERIAL_MESSAGES = {
+    "material_incomplete": "report_type, explanation and evidence are required",
+    "image_evidence_required": "该举报原因需要上传证据图片文件，当前证据只是链接或文件不是图片",
+}
+
+
+def material_problem(task, image_evidence_types=frozenset()) -> str | None:
+    """Name what still blocks confirmation, or None when it is ready."""
+    if not all([task.report_type, task.explanation, task.evidence]):
+        return "material_incomplete"
+    if task.report_type in image_evidence_types:
+        evidence = str(task.evidence or "").strip()
+        path = Path(evidence)
+        # The form uploads this file as a picture, so any existing file is
+        # not enough: a wrong type would only fail later at the upload.
+        if not evidence or not path.is_file() or path.suffix.lower() not in IMAGE_SUFFIXES:
+            return "image_evidence_required"
+    return None
 
 
 def utc_now() -> str:
@@ -234,6 +253,9 @@ class SQLiteStore:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.clock = clock
         self._lock = threading.RLock()
+        # Report types whose real form only accepts an uploaded image. Kept
+        # on the store so every confirm path is gated, not just HTTP.
+        self.image_evidence_types = frozenset()
         self.migrate()
 
     @contextmanager
@@ -501,8 +523,9 @@ class SQLiteStore:
         if (task.state, new_state) == ("pending_review", "confirmed"):
             if not task.stable_id:
                 raise MaterialError("a reliable stable_id is required")
-            if not all([task.report_type, task.explanation, task.evidence]):
-                raise MaterialError("report_type, explanation and evidence are required")
+            problem = material_problem(task, self.image_evidence_types)
+            if problem:
+                raise MaterialError(MATERIAL_MESSAGES[problem])
             if expected_material_hash != task.material_hash:
                 raise MaterialError("confirmation must reference the reviewed material_hash")
         if (task.state, new_state) == ("confirmed", "submitting"):
@@ -868,24 +891,21 @@ class ReportService:
         self.interval_seconds = interval_seconds
         self.daily_limit = daily_limit
         self.local_timezone = local_timezone or datetime.now().astimezone().tzinfo
-        # Report types whose real form only accepts an uploaded image; the
-        # post link alone cannot serve as evidence for them.
-        self.image_evidence_types = frozenset()
         self._worker_lock = asyncio.Lock()
         self.store.recover()
 
+    @property
+    def image_evidence_types(self):
+        """The gate lives on the store, so a script bypassing this class is gated too."""
+        return self.store.image_evidence_types
+
+    @image_evidence_types.setter
+    def image_evidence_types(self, types):
+        self.store.image_evidence_types = frozenset(types)
+
     def material_problem(self, task: Task) -> str | None:
         """Name what still blocks confirmation, or None when it is ready."""
-        if not all([task.report_type, task.explanation, task.evidence]):
-            return "material_incomplete"
-        if task.report_type in self.image_evidence_types:
-            evidence = str(task.evidence or "").strip()
-            path = Path(evidence)
-            # The form uploads this file as a picture, so any existing file is
-            # not enough: a wrong type would only fail later at the upload.
-            if not evidence or not path.is_file() or path.suffix.lower() not in IMAGE_SUFFIXES:
-                return "image_evidence_required"
-        return None
+        return material_problem(task, self.store.image_evidence_types)
 
     def _local_day_bounds(self, moment: datetime) -> tuple[str, str]:
         local = moment.astimezone(self.local_timezone)

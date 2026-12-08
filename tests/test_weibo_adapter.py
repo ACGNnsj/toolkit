@@ -396,5 +396,33 @@ class WeiboAdapterUnitTest(unittest.TestCase):
             status_id_of("https://example.com/not-weibo")
 
 
+class NoticeReadFailureTest(unittest.TestCase):
+    """A notice probe that could not read the page leaves a trace."""
+
+    class FailingPage:
+        async def evaluate(self, script):
+            raise PlaywrightError("Execution context was destroyed")
+
+    class WorkingPage:
+        async def evaluate(self, script):
+            return ["正文引用了一句拒绝文案"]
+
+    def adapter(self):
+        # The constructor only validates the URL: no browser is started.
+        return WeiboAdapter(base_url="http://127.0.0.1:9")
+
+    def test_a_failed_notice_read_is_recorded(self):
+        adapter = self.adapter()
+        self.assertEqual(asyncio.run(adapter._notice_texts(self.FailingPage())), [])
+        self.assertIn("Execution context was destroyed", adapter.notice_error)
+
+    def test_a_successful_notice_read_clears_the_error(self):
+        adapter = self.adapter()
+        adapter.notice_error = "stale failure"
+        texts = asyncio.run(adapter._notice_texts(self.WorkingPage()))
+        self.assertEqual(texts, ["正文引用了一句拒绝文案"])
+        self.assertEqual(adapter.notice_error, "")
+
+
 if __name__ == "__main__":
     unittest.main()

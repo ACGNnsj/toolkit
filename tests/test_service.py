@@ -383,6 +383,14 @@ class ImageEvidenceGateTest(unittest.TestCase):
         task = self.queued("色情低俗/低俗信息", str(self.root / "gone.png"))
         self.assertEqual(self.service.material_problem(task), "image_evidence_required")
 
+    def test_the_store_refuses_the_same_task_without_the_service(self):
+        """A script that talks to the store directly runs the gate too."""
+        self.service.image_evidence_types = frozenset({"色情低俗/低俗信息"})
+        task = self.queued("色情低俗/低俗信息", "https://weibo.com/123/AbC123")
+        with self.assertRaises(MaterialError):
+            self.store.confirm(task.id, expected_material_hash=task.material_hash)
+        self.assertEqual(self.store.get_task(task.id).state, "pending_review")
+
     def test_incomplete_material_is_still_reported_first(self):
         self.service.image_evidence_types = frozenset({"色情低俗/低俗信息"})
         task = self.queued("色情低俗/低俗信息", "")

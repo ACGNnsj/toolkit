@@ -162,6 +162,10 @@ class WeiboAdapter:
         self.click_count = 0
         self.dialog_count = 0
         self.blocked_hosts = []
+        # Set when the notice probe could not read the page at all: the
+        # refusal check then degrades to selector drift, and the evidence
+        # image label says so instead of hiding the failed read.
+        self.notice_error = ""
         self._playwright = None
         self._context = None
         self._page = None
@@ -402,8 +406,10 @@ class WeiboAdapter:
         """The short standalone lines the page shows instead of the form."""
         try:
             texts = await page.evaluate(NOTICE_JS)
-        except PlaywrightError:
+        except PlaywrightError as error:
+            self.notice_error = str(error)
             return []
+        self.notice_error = ""
         # Length alone would drop a real refusal whose notice and its long
         # explanation share one block, so a block that opens with a marker
         # is kept whatever its length; only unrelated long bodies are cut.
@@ -505,7 +511,9 @@ class WeiboAdapter:
                 state="attached", timeout=self.action_timeout_ms
             )
         except PlaywrightTimeoutError:
-            image = await self._capture(page, task, artifact_dir, "selector-drift")
+            # A failed notice read would otherwise look like plain drift.
+            tag = "selector-drift" if not self.notice_error else "selector-drift-notice-unreadable"
+            image = await self._capture(page, task, artifact_dir, tag)
             raise Halted(
                 SubmissionResult(
                     "failed", error_code="selector_drift", pause=True, evidence_image=image
