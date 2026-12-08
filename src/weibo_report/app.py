@@ -354,7 +354,10 @@ def create_app(service=None, owner=None, collector=None):
         ).strip()
         if default_type and "/" not in default_type:
             raise DomainError("default_type 需写成 一级类型/具体原因")
-        rules = load_rules(rules_path)
+        try:
+            rules = load_rules(rules_path)
+        except (KeyError, TypeError, ValueError) as error:
+            raise DomainError("规则文件无法解析：{0}".format(error)) from error
         tasks = await service.collect_account(
             account,
             collector=collector,
@@ -363,7 +366,11 @@ def create_app(service=None, owner=None, collector=None):
             ),
             days=days,
         )
-        return {"tasks": [asdict(task) for task in tasks]}
+        payload = {"tasks": [asdict(task) for task in tasks]}
+        note = str(getattr(collector, "coverage_note", "") or "")
+        if note:
+            payload["coverage_note"] = note
+        return payload
 
     @app.post("/api/material")
     async def material(body=Body(...)):
@@ -395,7 +402,11 @@ def create_app(service=None, owner=None, collector=None):
         confirmed = []
         skipped = []
         for task_id in raw_ids:
-            task = service.store.get_task(task_id)
+            try:
+                task = service.store.get_task(task_id)
+            except DomainError:
+                skipped.append({"task_id": task_id, "reason": "not_found"})
+                continue
             if task.state != "pending_review":
                 skipped.append({"task_id": task_id, "reason": task.state})
                 continue

@@ -7,7 +7,6 @@ operator's confirmation before the queue can submit it.
 
 import json
 import re
-import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -20,7 +19,12 @@ BEIJING = timezone(timedelta(hours=8))
 DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
 UID_RE = re.compile(r"^\d{5,20}$")
 POST_PATH_RE = re.compile(r"^/(\d{5,20})/([A-Za-z0-9]{6,32})/?$")
+STATUS_PATH_RE = re.compile(r"^/(?:status|detail)/([A-Za-z0-9]{6,32})/?$")
+PROFILE_PATH_RE = re.compile(r"^/u/(\d{5,20})/?$")
 PROFILE_HOSTS = {"weibo.com", "www.weibo.com", "m.weibo.cn"}
+POST_HOSTS = {"weibo.com", "www.weibo.com"}
+# A card also links to other sites; only weibo links may become a post.
+LINK_HOSTS = PROFILE_HOSTS
 COOKIE_SUFFIXES = ("weibo.com", "weibo.cn")
 DEFAULT_DAYS = 90
 
@@ -68,6 +72,37 @@ def _absolute(href: str) -> str:
     return href
 
 
+def _allowed_links(card):
+    """Yield the (host, path) pairs of the card links that point at weibo."""
+    for raw in card.get("links", []) or []:
+        href = _absolute(str(raw or "").strip())
+        if not href:
+            continue
+        try:
+            parts = urlsplit(href)
+        except ValueError:
+            continue
+        host = (parts.hostname or "").lower()
+        if host not in LINK_HOSTS:
+            continue
+        yield host, parts.path or ""
+
+
+def _post_link_ids(card):
+    """Return the status ids a card links to, used to spot timeline growth."""
+    ids = set()
+    for host, path in _allowed_links(card):
+        if host in POST_HOSTS:
+            match = POST_PATH_RE.match(path)
+            if match:
+                ids.add(match.group(2))
+        else:
+            match = STATUS_PATH_RE.match(path)
+            if match:
+                ids.add(match.group(1))
+    return ids
+
+
 def parse_published(value: str) -> str | None:
     """Turn the card's title timestamp into an ISO string in Beijing time."""
     text = str(value or "").strip()
@@ -92,28 +127,50 @@ def parse_cards(cards, uid: str) -> list[CollectedPost]:
                 break
         if published_at is None:
             continue
-        own_url = None
+        links = list(_allowed_links(card))
+        # The card author link names who posted it. A mobile status link
+        # carries no uid of its own, so this link decides whose post it is.
+        author_uid = None
+        for host, path in links:
+            profile = PROFILE_PATH_RE.match(path)
+            if profile:
+                author_uid = profile.group(1)
+                break
+        own = None
         repost_of = None
-        for raw in card.get("links", []):
-            href = _absolute(str(raw or "").strip())
-            if not href:
+        for host, path in links:
+            if host in POST_HOSTS:
+                match = POST_PATH_RE.match(path)
+                if match is None:
+                    continue
+                link_uid, status_id = match.group(1), match.group(2)
+                url = "https://{0}{1}".format(host, path)
+                if link_uid == uid:
+                    if own is None:
+                        own = (url, status_id)
+                elif repost_of is None:
+                    repost_of = url
                 continue
-            match = POST_PATH_RE.match(urlsplit(href).path)
+            match = STATUS_PATH_RE.match(path)
             if match is None:
                 continue
-            url = "https://weibo.com/{0}/{1}".format(match.group(1), match.group(2))
-            if match.group(1) == uid:
-                if own_url is None:
-                    own_url = url
-            elif repost_of is None:
+            status_id = match.group(1)
+            url = "https://{0}{1}".format(host, path)
+            if author_uid == uid:
+                if own is None:
+                    own = (url, status_id)
+            elif author_uid is not None and repost_of is None:
                 repost_of = url
-        if own_url is None or own_url in seen:
+        if own is None:
+            continue
+        own_url, status_id = own
+        if own_url in seen:
             continue
         seen.add(own_url)
         posts.append(
             CollectedPost(
                 url=own_url,
-                status_id=own_url.rsplit("/", 1)[1],
+                status_id=status_id,
                 published_at=published_at,
                 text=" ".join(str(card.get("text") or "").split()),
                 repost_of=repost_of,
@@ -125,7 +182,11 @@ def parse_cards(cards, uid: str) -> list[CollectedPost]:
 
 def within_window(post: CollectedPost, now: datetime, days: int = DEFAULT_DAYS) -> bool:
     """True when the post is still inside the complaint window."""
-    cutoff = now.astimezone(BEIJING) - timedelta(days=days)
+    # The window starts at the beginning of the boundary day, so the whole
+    # boundary day is inside the window.
+    cutoff = (now.astimezone(BEIJING) - timedelta(days=days)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
     published = datetime.fromisoformat(post.published_at)
     return published >= cutoff
 
@@ -170,6 +231,7 @@ class WeiboCollector:
         self.executable_path = executable_path
         self.scroll_pause_ms = scroll_pause_ms
         self.action_timeout_ms = action_timeout_ms
+        self.coverage_note = ""
         self._playwright = None
         self._context = None
         self._page = None
@@ -207,10 +269,6 @@ class WeiboCollector:
     async def _visible_cards(self, page):
         return await page.evaluate(EXTRACT_JS)
 
-    async def _collect_visible(self, page, uid: str) -> list[CollectedPost]:
-        """Parse whatever cards the page has rendered right now."""
-        return parse_cards(await self._visible_cards(page), uid)
-
     async def collect(
         self,
         account: str,
@@ -225,9 +283,19 @@ class WeiboCollector:
         await page.goto("https://weibo.com/u/{0}".format(uid), wait_until="domcontentloaded")
         await page.wait_for_timeout(self.scroll_pause_ms)
         collected: dict[str, CollectedPost] = {}
+        seen_ids: set[str] = set()
         idle = 0
+        self.coverage_note = ""
         for _ in range(max_scrolls):
-            for post in await self._collect_visible(page, uid):
+            cards = await self._visible_cards(page)
+            # Growth is measured on the rendered card links, not on the
+            # parsed posts, so cards without a usable timestamp still count.
+            fresh = set()
+            for card in cards:
+                ids = _post_link_ids(card)
+                fresh |= ids - seen_ids
+                seen_ids |= ids
+            for post in parse_cards(cards, uid):
                 collected.setdefault(post.status_id, post)
             if collected:
                 oldest = min(p.published_at for p in collected.values())
@@ -235,15 +303,21 @@ class WeiboCollector:
                     CollectedPost("", "", oldest, "", None), moment, days
                 ):
                     break
-            before = len(collected)
-            await page.mouse.wheel(0, 4000)
-            await page.wait_for_timeout(self.scroll_pause_ms)
-            if len(collected) == before:
+            if not fresh:
                 idle += 1
                 if idle >= 3:
                     break
             else:
                 idle = 0
+            await page.mouse.wheel(0, 4000)
+            await page.wait_for_timeout(self.scroll_pause_ms)
+        else:
+            # The scroll budget ran out before the timeline reached the
+            # window edge, so the operator has to know the window is only
+            # partly covered.
+            self.coverage_note = "已达到最大滚动次数（{0}），抓取窗口未覆盖完整".format(
+                max_scrolls
+            )
         return [post for post in collected.values() if within_window(post, moment, days)]
 
     async def close(self):

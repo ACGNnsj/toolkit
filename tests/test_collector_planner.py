@@ -128,6 +128,156 @@ class ProposeTest(unittest.TestCase):
         second = propose("色情资源 赌博")
         self.assertEqual(first.report_type, second.report_type)
 
+    def test_proposal_names_the_rule_that_matched(self):
+        proposal = propose("刷单兼职日结，加微信领任务")
+        self.assertEqual(proposal.rule_key, "fraud-parttime")
+
+    def test_unmatched_proposal_has_no_rule(self):
+        self.assertEqual(propose("今天天气不错").rule_key, "")
+
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WindowBoundaryDayTest(unittest.TestCase):
+    """The window lower bound covers the whole boundary day."""
+
+    def post(self, published_at):
+        return CollectedPost("u", "s", published_at, "t", None)
+
+    def test_boundary_day_midnight_is_inside_the_window(self):
+        now = datetime(2026, 12, 7, 12, 0, tzinfo=BEIJING)
+        self.assertTrue(
+            within_window(self.post("2026-09-08T00:00:00+08:00"), now, days=90)
+        )
+        self.assertTrue(
+            within_window(self.post("2026-09-08T23:59:00+08:00"), now, days=90)
+        )
+        self.assertFalse(
+            within_window(self.post("2026-09-07T23:59:00+08:00"), now, days=90)
+        )
+
+
+class LinkHostTest(unittest.TestCase):
+    """Only weibo hosts may become a post, and the author link decides ownership."""
+
+    def card(self, links, times=None):
+        return {"times": times or ["2026-12-07 17:23"], "links": links, "text": "内容"}
+
+    def test_link_on_another_host_is_not_a_post(self):
+        posts = parse_cards(
+            [self.card(["https://evil.example/5890077522/AbCdEf12"])], "5890077522"
+        )
+        self.assertEqual(posts, [])
+
+    def test_mobile_status_link_counts_for_the_card_author(self):
+        post = parse_cards(
+            [
+                self.card(
+                    [
+                        "//weibo.com/u/5890077522",
+                        "https://m.weibo.cn/status/RuR8hmRNM",
+                    ]
+                )
+            ],
+            "5890077522",
+        )[0]
+        self.assertEqual(post.url, "https://m.weibo.cn/status/RuR8hmRNM")
+        self.assertEqual(post.status_id, "RuR8hmRNM")
+
+    def test_mobile_status_link_of_another_author_is_skipped(self):
+        posts = parse_cards(
+            [
+                self.card(
+                    [
+                        "//weibo.com/u/1974576991",
+                        "https://m.weibo.cn/status/RuNTbEYb6",
+                    ]
+                )
+            ],
+            "5890077522",
+        )
+        self.assertEqual(posts, [])
+
+    def test_post_link_on_another_host_with_the_same_path_is_ignored(self):
+        posts = parse_cards(
+            [
+                self.card(
+                    [
+                        "//weibo.com/u/5890077522",
+                        "https://evil.example/5890077522/AbCdEf12",
+                        "https://weibo.com/5890077522/RuR8hmRNM",
+                    ]
+                )
+            ],
+            "5890077522",
+        )
+        self.assertEqual([post.status_id for post in posts], ["RuR8hmRNM"])
+
+
+class FakeScrollPage:
+    """Feeds one card frame per scroll and records the scrolls it received."""
+
+    def __init__(self, frames):
+        self.frames = list(frames)
+        self.scrolls = 0
+        self.mouse = self
+
+    async def goto(self, *_args, **_kwargs):
+        return None
+
+    async def evaluate(self, _script):
+        if self.frames:
+            return self.frames.pop(0)
+        return []
+
+    async def wheel(self, *_):
+        self.scrolls += 1
+
+    async def wait_for_timeout(self, _ms):
+        return None
+
+
+class ScrollStopTest(unittest.IsolatedAsyncioTestCase):
+    """Growth is measured on rendered cards, not on parsed posts."""
+
+    def collector_for(self, frames, max_scrolls):
+        from weibo_report.collector import WeiboCollector
+
+        page = FakeScrollPage(frames)
+        collector = WeiboCollector(scroll_pause_ms=0)
+
+        async def ensure_page():
+            return page
+
+        collector._ensure_page = ensure_page
+        return collector, page, max_scrolls
+
+    def card(self, status_id, published="2小时前"):
+        return {"times": [published], "links": ["https://weibo.com/5890077522/" + status_id], "text": "x"}
+
+    async def test_unparseable_timestamps_still_count_as_growth(self):
+        frames = [[self.card("AbCdEf0%d" % index)] for index in range(8)]
+        collector, page, max_scrolls = self.collector_for(frames, 6)
+        posts = await collector.collect("5890077522", max_scrolls=max_scrolls)
+        self.assertEqual(posts, [])
+        # Without growth tracking on the rendered cards the loop stopped
+        # after three scrolls; it has to keep going until the budget ends.
+        self.assertEqual(page.scrolls, max_scrolls)
+        self.assertIn("未覆盖完整", collector.coverage_note)
+
+    async def test_a_stalled_timeline_stops_after_three_idle_rounds(self):
+        frames = [[self.card("AbCdEf01")] for _ in range(10)]
+        collector, page, _ = self.collector_for(frames, 20)
+        await collector.collect("5890077522", max_scrolls=20)
+        self.assertLess(page.scrolls, 20)
+        self.assertEqual(collector.coverage_note, "")
+
+    async def test_reaching_the_window_edge_stops_without_a_coverage_note(self):
+        frames = [[self.card("AbCdEf01", "2026-01-01 10:00")]]
+        collector, page, _ = self.collector_for(frames, 20)
+        now = datetime(2026, 12, 7, 12, 0, tzinfo=BEIJING)
+        posts = await collector.collect("5890077522", now=now, max_scrolls=20)
+        self.assertEqual(posts, [])
+        self.assertEqual(collector.coverage_note, "")

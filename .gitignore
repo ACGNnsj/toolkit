@@ -31,6 +31,7 @@ __pycache__/
 
 # Implementation scratch and runtime artifacts
 .superpowers/
+.agents/
 data/*
 !data/.gitkeep
 artifacts/*

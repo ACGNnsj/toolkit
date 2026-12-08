@@ -1,5 +1,5 @@
 import json
-import socket
+import os
 import sys
 import tempfile
 import threading
@@ -13,6 +13,9 @@ import uvicorn
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _ports import free_port  # noqa: E402
 
 from weibo_report.app import create_app
 from weibo_report.core import ReportService, SQLiteStore, SubmissionResult
@@ -71,9 +74,7 @@ class ApiTest(unittest.TestCase):
             interval_seconds=0,
         )
         self.store.set_paused(False)
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
+        port = free_port()
         self.base_url = f"http://127.0.0.1:{port}"
         self.server = uvicorn.Server(uvicorn.Config(
             create_app(self.service, collector=self.collector),
@@ -379,6 +380,94 @@ class ApiTest(unittest.TestCase):
             with self.subTest(body=body):
                 status, _ = self.post("/api/confirm-batch", body)
                 self.assertEqual(status, 409)
+
+    def test_confirm_batch_skips_an_unknown_id_instead_of_failing(self):
+        self.start_app()
+        first = self.import_one("AbC123")
+        self.post("/api/material", {
+            "task_id": first["id"],
+            "report_type": "不实信息/其他不实信息",
+            "explanation": "批量确认说明",
+            "evidence": "https://weibo.com/123/AbC123",
+        })
+
+        status, result = self.post("/api/confirm-batch", {
+            "task_ids": [first["id"], 999999],
+        })
+        self.assertEqual(status, 200, result)
+        self.assertEqual([task["id"] for task in result["confirmed"]], [first["id"]])
+        self.assertEqual(result["skipped"], [{"task_id": 999999, "reason": "not_found"}])
+        self.assertEqual(self.store.get_task(first["id"]).state, "confirmed")
+
+    def test_collect_records_the_rule_and_keywords_that_matched(self):
+        from weibo_report.collector import CollectedPost
+
+        class StubCollector:
+            coverage_note = ""
+
+            async def collect(self, account, **kwargs):
+                return [
+                    CollectedPost(
+                        "https://weibo.com/5890077522/RuJDgqAIR",
+                        "RuJDgqAIR",
+                        "2026-12-01T10:00:00+08:00",
+                        "刷单兼职日结，加微信领任务",
+                        None,
+                        "5890077522",
+                    )
+                ]
+
+            async def close(self):
+                return None
+
+        self.collector = StubCollector()
+        self.start_app()
+        status, result = self.post("/api/collect", {"account": "5890077522", "days": 90})
+        self.assertEqual(status, 200, result)
+        notes = result["tasks"][0]["proposal_notes"]
+        self.assertIn("规则=fraud-parttime", notes)
+        self.assertIn("命中=刷单", notes)
+
+    def test_collect_reports_a_partially_covered_window(self):
+        from weibo_report.collector import CollectedPost
+
+        class StubCollector:
+            coverage_note = "已达到最大滚动次数（40），抓取窗口未覆盖完整"
+
+            async def collect(self, account, **kwargs):
+                return []
+
+            async def close(self):
+                return None
+
+        self.collector = StubCollector()
+        self.start_app()
+        status, result = self.post("/api/collect", {"account": "5890077522", "days": 90})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["tasks"], [])
+        self.assertIn("未覆盖完整", result["coverage_note"])
+
+    def test_a_broken_rules_file_is_reported_not_crashed(self):
+        rules = self.root / "rules.json"
+        rules.write_text("{not json", encoding="utf-8")
+        os.environ["WEIBO_RULES_PATH"] = str(rules)
+        try:
+            from weibo_report.collector import CollectedPost
+
+            class StubCollector:
+                async def collect(self, account, **kwargs):
+                    return []
+
+                async def close(self):
+                    return None
+
+            self.collector = StubCollector()
+            self.start_app()
+            status, result = self.post("/api/collect", {"account": "5890077522"})
+            self.assertEqual(status, 409, result)
+            self.assertIn("规则文件无法解析", result["detail"])
+        finally:
+            os.environ.pop("WEIBO_RULES_PATH", None)
 
 
 if __name__ == "__main__":

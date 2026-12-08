@@ -31,6 +31,7 @@ class Proposal:
     confidence: str
     matched: tuple = ()
     notes: tuple = field(default_factory=tuple)
+    rule_key: str = ""
 
 
 # Ordered from the most specific legal category down to the vaguest one; the
@@ -207,4 +208,6 @@ def _best(scores, repost_of):
         notes.append("该条为转发，理由按转发附带文字拟定")
     if len(scores) > 1:
         notes.append("同时匹配：" + "、".join(item[1].report_type for item in scores[1:4]))
-    return Proposal(rule.report_type, explanation, confidence, hits, tuple(notes))
+    return Proposal(
+        rule.report_type, explanation, confidence, hits, tuple(notes), rule.key
+    )

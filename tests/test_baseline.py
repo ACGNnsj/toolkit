@@ -1,5 +1,4 @@
 import json
-import socket
 import sys
 import threading
 import time
@@ -13,12 +12,9 @@ import uvicorn
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-
-def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+from _ports import free_port  # noqa: E402
 
 
 class LiveAppTest(unittest.TestCase):

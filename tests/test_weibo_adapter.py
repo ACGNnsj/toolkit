@@ -12,6 +12,9 @@ from playwright.async_api import Error as PlaywrightError
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _ports import free_port  # noqa: E402
 
 from weibo_report.core import PreSubmitError, Task
 from weibo_report.weibo_adapter import (
@@ -88,7 +91,7 @@ class WeiboAdapterContractTest(unittest.IsolatedAsyncioTestCase):
         (cls.temp_root / "tmp").mkdir(parents=True, exist_ok=True)
         os.environ.setdefault("TEMP", str(cls.temp_root / "tmp"))
         os.environ.setdefault("TMP", str(cls.temp_root / "tmp"))
-        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), ReplicaHandler)
+        cls.server = ThreadingHTTPServer(("127.0.0.1", free_port()), ReplicaHandler)
         cls.port = cls.server.server_address[1]
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()

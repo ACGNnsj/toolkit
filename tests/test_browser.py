@@ -1,6 +1,5 @@
 import json
 import os
-import socket
 import sys
 import tempfile
 import threading
@@ -16,6 +15,9 @@ from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _ports import free_port  # noqa: E402
 
 from weibo_report.app import SessionOwner, create_app
 from weibo_report.core import ReportService, SQLiteStore
@@ -71,9 +73,7 @@ class BrowserFlowTest(unittest.TestCase):
             route.abort()
 
     def start_app(self):
-        with socket.socket() as sock:
-            sock.bind(("127.0.0.1", 0))
-            port = sock.getsockname()[1]
+        port = free_port()
         self.base_url = f"http://127.0.0.1:{port}"
         self.owner = SessionOwner(
             fixture_base_url=self.base_url,

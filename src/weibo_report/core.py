@@ -826,6 +826,21 @@ def _datetime_utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _proposal_notes(proposal) -> str | None:
+    """Render one auditable note line for the proposal."""
+    if proposal is None:
+        return None
+    parts = []
+    rule_key = str(getattr(proposal, "rule_key", "") or "")
+    matched = tuple(getattr(proposal, "matched", ()) or ())
+    if rule_key:
+        parts.append("规则=" + rule_key)
+    if matched:
+        parts.append("命中=" + "、".join(matched))
+    parts.extend(str(note) for note in (getattr(proposal, "notes", ()) or ()))
+    return "；".join(parts) or None
+
+
 class ReportService:
     def __init__(
         self,
@@ -898,7 +913,7 @@ class ReportService:
                 source_text=post.text,
                 repost_of=post.repost_of,
                 proposal_confidence=proposal.confidence if proposal else None,
-                proposal_notes="；".join(proposal.notes) if proposal and proposal.notes else None,
+                proposal_notes=_proposal_notes(proposal),
             )
             tasks.append(task)
         return tasks

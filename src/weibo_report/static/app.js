@@ -119,8 +119,9 @@ $('#collect-button').addEventListener('click', () => action(async () => {
       default_type: $('#default-type-input').value.trim(),
     });
     const proposed = result.tasks.filter((task) => task.report_type).length;
+    const note = result.coverage_note ? '；' + result.coverage_note : '';
     $('#collect-status').textContent =
-      '抓取 ' + result.tasks.length + ' 条，已拟定 ' + proposed + ' 条，待人工确认';
+      '抓取 ' + result.tasks.length + ' 条，已拟定 ' + proposed + ' 条，待人工确认' + note;
   } finally {
     button.disabled = false;
   }

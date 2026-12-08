@@ -1,7 +1,6 @@
 import asyncio
 import json
 import os
-import socket
 import sqlite3
 import subprocess
 import sys
@@ -15,6 +14,9 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from _ports import free_port as _free_port  # noqa: E402
 
 from weibo_report.core import (
     DailyLimitReached,
@@ -369,9 +371,7 @@ class SubmitGuardTest(unittest.TestCase):
         from weibo_report.__main__ import DEFAULT_HOST
 
         def free_port():
-            with socket.socket() as sock:
-                sock.bind((DEFAULT_HOST, 0))
-                return sock.getsockname()[1]
+            return _free_port(DEFAULT_HOST)
 
         first_data = self.root / "first-data"
         second_data = self.root / "second-data"
