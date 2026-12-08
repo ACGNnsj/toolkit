@@ -15,6 +15,7 @@ Windows 本机、单用户、单账号的微博举报辅助工具。当前分支
 - 真实模式只使用操作者自己已登录的账号和自己提供的公开微博 URL；不做搜索采集、不并发、不多账号。
 - 真实站点普通投诉只有两级可点标签（一级类型 → 具体原因），真实回执是成功页 URL，没有回执编号。
 - 抓取只读账号时间线：只认 weibo.com/www.weibo.com/m.weibo.cn 的链接，导航后核对落点 host，滚动预算随追溯期放大，触顶回报“窗口未覆盖完整”。
+- 投诉原因拟定默认只用本地关键词规则、不联网；配置 OpenAI 兼容端点后由模型拟定，但类型限定在表单选项内、必须引用正文原文为据，失败一律回退关键词并写明原因。
 - 运行数据写入 data/，证据等产物写入 artifacts/；数据库和 API 只使用证据相对文件名，运行文件均被 Git 忽略。
 
 ## 环境准备
@@ -61,6 +62,8 @@ $env:PYTHONPATH = "src"
 - WEIBO_MODE=real：切换到真实站点适配器；默认 fixture。
 - WEIBO_REAL_SUBMIT=1：允许真实模式执行真实点击；默认关闭。
 - WEIBO_DEFAULT_REPORT_TYPE：抓取时若关键词未匹配，用这个“一级类型/具体原因”兜底；也可在页面上按次填写。
+- WEIBO_LLM_BASE_URL / WEIBO_LLM_API_KEY / WEIBO_LLM_MODEL / WEIBO_LLM_TIMEOUT：大模型拟定端点，优先于 data\\llm.json。
+- WEIBO_LLM_CONFIG：改用别的模型配置文件；WEIBO_LLM_DISABLE=1 强制只用关键词规则。
 - WEIBO_RULES_PATH：自定义关键词规则 JSON，覆盖内置规则表。每条规则是 `{"key", "report_type", "keywords", "explanation", "weight", "image_evidence"}`；`image_evidence: true` 表示该原因在真实站点只收图片证据，确认时必须把 evidence 换成本地图片文件（.png/.jpg/.jpeg/.webp），否则该条按材料不完整跳过。文件本身写坏（语法错误、顶层不是数组或对象）不会让程序起不来：抓取时返回 409 说明原因。
 
 健康检查 http://127.0.0.1:8000/api/health 应返回：
@@ -71,6 +74,31 @@ $env:PYTHONPATH = "src"
 
 在终端按 Ctrl+C 停止服务。PYTHONPATH 只在当前 PowerShell 会话中生效。第二个实例会立即退出并提示已有实例，不会创建自己的运行数据或浏览器。
 
+## 接入大模型拟定（可选）
+
+关键词拟定器只认固定词表，遇到新话术就交白卷。接入任意 OpenAI 兼容的 `/chat/completions` 端点后，拟定改由模型完成，关键词退为兜底。
+
+~~~powershell
+@{
+  base_url = "https://api.example.com/v1"
+  api_key  = "sk-..."
+  model    = "some-model"
+  timeout_seconds = 30
+} | ConvertTo-Json | Set-Content -Encoding utf8 data\llm.json
+~~~
+
+没有 `data\llm.json` 时程序按关键词规则运行，行为与之前完全一致。也可以用 WEIBO_LLM_BASE_URL、WEIBO_LLM_API_KEY、WEIBO_LLM_MODEL、WEIBO_LLM_TIMEOUT 覆盖文件里的同名字段；WEIBO_LLM_DISABLE=1 强制回到关键词；WEIBO_LLM_CONFIG 指向别的配置文件。`data/` 已被 .gitignore 忽略，密钥不会进版本库。
+
+模型受的约束是为了不让它替操作者编理由：
+
+- 只能从表单真实提供的类型里选（即规则表的 report_type 集合），自造类型直接判为无效回复。
+- 必须回一段正文里逐字连续的原文（≤60 字）作为依据；找不到这段原文就判为不可信。
+- 判“这条没什么可投诉的”是合法回答：类型留空、不套用默认兜底，交给人工。
+- 说明控制在 140 字，不许引入正文里没有的事实。
+- 任何失败（超时、HTTP 错、回复不是 JSON、类型越界、原文对不上、配置写坏）都在拟定说明里写明原因并回退关键词规则，不会静默编一个理由；配置文件写坏时抓取接口返回 409 说明问题，程序照常启动。
+- 密钥不会出现在界面、日志或错误信息里（出现处打码为 `[key]`）。
+
+抓取后的状态栏会写明这次用的引擎、拟定了多少条、判定无可投诉多少条、回退多少次；每条任务的“拟定说明”里带 `规则=llm:<model>` 与 `命中=<引用原文>`，一眼可区分于关键词规则的 `规则=fraud-parttime`。
 ## 异常恢复与验收
 
 - 若进程在 submitting 中退出，下次启动会把该任务和未完成 attempt 转为 unknown / interrupted，并暂停整个队列；已完成的 attempt 保持原结果。
@@ -137,7 +165,7 @@ $env:PYTHONPATH = "src"
 
 测试使用标准库 unittest，并实际启动、请求和关闭 loopback uvicorn 与真实 Chromium，不需要额外测试框架或真实网络目标。受限环境若出现 playwright-artifacts EPERM，可将 TEMP 和 TMP 指向仓库内的 artifacts/test-tmp 后重跑。
 
-2026-12-08 验证：183 项测试通过，Chromium 149.0.7827.55；除完整 UI 闭环外，还覆盖点击调用异常防重放、浏览器启动失败资源清理、非对象请求体校验、不可操作控件、严格任务 ID、UTF-8 BOM、每任务独立重试、相对证据路径、点击审计失败、跨午夜限额、真实强杀恢复、第二进程零副作用和敏感错误脱敏；P4 新增真实适配器契约测试（两级标签链、说明为空或等于提示语时拒绝、成功页回执解析、验证码与登录失效暂停、选择器漂移暂停、继续投诉按钮缺失或点击无效、投诉自己、目标 rid/r_uid 不一致或缺失、数字 mid 与 mblogid 两种链接形态、mblogid 与 mid 互转、无说明框原因仍可提交、点击后异常转 unknown 且不重放）。重试由已提交的 clicked_at 决定，日限由 SQLite julianday 统一时间坐标后计算。
+2026-12-09 验证：208 项测试通过，Chromium 149.0.7827.55；除完整 UI 闭环外，还覆盖点击调用异常防重放、浏览器启动失败资源清理、非对象请求体校验、不可操作控件、严格任务 ID、UTF-8 BOM、每任务独立重试、相对证据路径、点击审计失败、跨午夜限额、真实强杀恢复、第二进程零副作用和敏感错误脱敏；P4 新增真实适配器契约测试（两级标签链、说明为空或等于提示语时拒绝、成功页回执解析、验证码与登录失效暂停、选择器漂移暂停、继续投诉按钮缺失或点击无效、投诉自己、目标 rid/r_uid 不一致或缺失、数字 mid 与 mblogid 两种链接形态、mblogid 与 mid 互转、无说明框原因仍可提交、点击后异常转 unknown 且不重放）。重试由已提交的 clicked_at 决定，日限由 SQLite julianday 统一时间坐标后计算。大模型拟定档另有 25 项用例：配置加载与覆盖、密钥打码、自造类型/编造原文/非 JSON/传输失败四种回退、判无可投诉时不套默认类型、超长说明截断、分隔符被模型写歪仍能归一化，以及接口层返回引擎统计和坏配置 409。
 
 UI 冒烟截图：[P2 成功闭环](docs/evidence/p2-ui-success.png)。
 
