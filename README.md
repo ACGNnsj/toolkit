@@ -60,7 +60,7 @@ $env:PYTHONPATH = "src"
 - WEIBO_MODE=real：切换到真实站点适配器；默认 fixture。
 - WEIBO_REAL_SUBMIT=1：允许真实模式执行真实点击；默认关闭。
 - WEIBO_DEFAULT_REPORT_TYPE：抓取时若关键词未匹配，用这个“一级类型/具体原因”兜底；也可在页面上按次填写。
-- WEIBO_RULES_PATH：自定义关键词规则 JSON，覆盖内置规则表。
+- WEIBO_RULES_PATH：自定义关键词规则 JSON，覆盖内置规则表。每条规则是 `{"key", "report_type", "keywords", "explanation", "weight", "image_evidence"}`；`image_evidence: true` 表示该原因在真实站点只收图片证据，确认时必须把 evidence 换成本地图片文件，否则该条按材料不完整跳过。
 
 健康检查 http://127.0.0.1:8000/api/health 应返回：
 
@@ -136,7 +136,7 @@ $env:PYTHONPATH = "src"
 
 测试使用标准库 unittest，并实际启动、请求和关闭 loopback uvicorn 与真实 Chromium，不需要额外测试框架或真实网络目标。受限环境若出现 playwright-artifacts EPERM，可将 TEMP 和 TMP 指向仓库内的 artifacts/test-tmp 后重跑。
 
-2026-12-08 验证：157 项测试通过，Chromium 149.0.7827.55；除完整 UI 闭环外，还覆盖点击调用异常防重放、浏览器启动失败资源清理、非对象请求体校验、不可操作控件、严格任务 ID、UTF-8 BOM、每任务独立重试、相对证据路径、点击审计失败、跨午夜限额、真实强杀恢复、第二进程零副作用和敏感错误脱敏；P4 新增真实适配器契约测试（两级标签链、说明为空或等于提示语时拒绝、成功页回执解析、验证码与登录失效暂停、选择器漂移暂停、继续投诉按钮缺失或点击无效、投诉自己、目标 rid/r_uid 不一致或缺失、数字 mid 与 mblogid 两种链接形态、mblogid 与 mid 互转、无说明框原因仍可提交、点击后异常转 unknown 且不重放）。重试由已提交的 clicked_at 决定，日限由 SQLite julianday 统一时间坐标后计算。
+2026-12-08 验证：165 项测试通过，Chromium 149.0.7827.55；除完整 UI 闭环外，还覆盖点击调用异常防重放、浏览器启动失败资源清理、非对象请求体校验、不可操作控件、严格任务 ID、UTF-8 BOM、每任务独立重试、相对证据路径、点击审计失败、跨午夜限额、真实强杀恢复、第二进程零副作用和敏感错误脱敏；P4 新增真实适配器契约测试（两级标签链、说明为空或等于提示语时拒绝、成功页回执解析、验证码与登录失效暂停、选择器漂移暂停、继续投诉按钮缺失或点击无效、投诉自己、目标 rid/r_uid 不一致或缺失、数字 mid 与 mblogid 两种链接形态、mblogid 与 mid 互转、无说明框原因仍可提交、点击后异常转 unknown 且不重放）。重试由已提交的 clicked_at 决定，日限由 SQLite julianday 统一时间坐标后计算。
 
 UI 冒烟截图：[P2 成功闭环](docs/evidence/p2-ui-success.png)。
 

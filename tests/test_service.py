@@ -321,5 +321,66 @@ class ReportServiceTest(unittest.TestCase):
         return asyncio.run(coro)
 
 
+
+class ImageEvidenceGateTest(unittest.TestCase):
+    """A report type that needs an uploaded image cannot confirm on a link."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.store = SQLiteStore(self.root / "report.sqlite3")
+        self.store.set_paused(False)
+        self.service = ReportService(
+            self.store,
+            FakeSubmitter([]),
+            artifact_dir=self.root / "artifacts",
+        )
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def queued(self, report_type, evidence):
+        task = self.service.import_urls(["https://weibo.com/123/AbC123"])[0]
+        self.service.update_material(
+            task.id,
+            report_type=report_type,
+            explanation="说明",
+            evidence=evidence,
+        )
+        return self.store.get_task(task.id)
+
+    def test_a_link_evidence_type_is_ready_with_a_link(self):
+        self.service.image_evidence_types = frozenset({"色情低俗/低俗信息"})
+        task = self.queued("不实信息/造谣传谣", "https://weibo.com/123/AbC123")
+        self.assertIsNone(self.service.material_problem(task))
+
+    def test_an_image_evidence_type_is_blocked_on_a_link(self):
+        self.service.image_evidence_types = frozenset({"色情低俗/低俗信息"})
+        task = self.queued("色情低俗/低俗信息", "https://weibo.com/123/AbC123")
+        self.assertEqual(self.service.material_problem(task), "image_evidence_required")
+        with self.assertRaises(MaterialError):
+            self.service.confirm(task.id, expected_material_hash=task.material_hash)
+        self.assertEqual(self.store.get_task(task.id).state, "pending_review")
+
+    def test_an_image_evidence_type_accepts_a_real_file(self):
+        self.service.image_evidence_types = frozenset({"色情低俗/低俗信息"})
+        image = self.root / "shot.png"
+        image.write_bytes(b"local fixture image")
+        task = self.queued("色情低俗/低俗信息", str(image))
+        self.assertIsNone(self.service.material_problem(task))
+        confirmed = self.service.confirm(task.id, expected_material_hash=task.material_hash)
+        self.assertEqual(confirmed.state, "confirmed")
+
+    def test_a_missing_image_path_is_not_evidence(self):
+        self.service.image_evidence_types = frozenset({"色情低俗/低俗信息"})
+        task = self.queued("色情低俗/低俗信息", str(self.root / "gone.png"))
+        self.assertEqual(self.service.material_problem(task), "image_evidence_required")
+
+    def test_incomplete_material_is_still_reported_first(self):
+        self.service.image_evidence_types = frozenset({"色情低俗/低俗信息"})
+        task = self.queued("色情低俗/低俗信息", "")
+        self.assertEqual(self.service.material_problem(task), "material_incomplete")
+
+
 if __name__ == "__main__":
     unittest.main()

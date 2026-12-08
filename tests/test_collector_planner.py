@@ -136,6 +136,49 @@ class ProposeTest(unittest.TestCase):
         self.assertEqual(propose("今天天气不错").rule_key, "")
 
 
+
+class ImageEvidenceRuleTest(unittest.TestCase):
+    """Rules can declare that their report type needs an uploaded image."""
+
+    def test_builtin_rules_default_to_link_evidence(self):
+        from weibo_report.planner import DEFAULT_RULES, image_evidence_types
+
+        self.assertEqual(image_evidence_types(DEFAULT_RULES), frozenset())
+
+    def test_a_rules_file_can_mark_a_type_as_image_only(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from weibo_report.planner import image_evidence_types, load_rules
+
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "rules.json"
+            path.write_text(
+                json.dumps(
+                    [
+                        {
+                            "key": "porn-vulgar",
+                            "report_type": "色情低俗/低俗信息",
+                            "keywords": ["低俗"],
+                            "explanation": "说明",
+                            "image_evidence": True,
+                        },
+                        {
+                            "key": "misinfo-rumor",
+                            "report_type": "不实信息/造谣传谣",
+                            "keywords": ["网传"],
+                            "explanation": "说明",
+                        },
+                    ],
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            rules = load_rules(path)
+        self.assertEqual(image_evidence_types(rules), frozenset({"色情低俗/低俗信息"}))
+
+
 if __name__ == "__main__":
     unittest.main()
 

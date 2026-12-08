@@ -863,8 +863,21 @@ class ReportService:
         self.interval_seconds = interval_seconds
         self.daily_limit = daily_limit
         self.local_timezone = local_timezone or datetime.now().astimezone().tzinfo
+        # Report types whose real form only accepts an uploaded image; the
+        # post link alone cannot serve as evidence for them.
+        self.image_evidence_types = frozenset()
         self._worker_lock = asyncio.Lock()
         self.store.recover()
+
+    def material_problem(self, task: Task) -> str | None:
+        """Name what still blocks confirmation, or None when it is ready."""
+        if not all([task.report_type, task.explanation, task.evidence]):
+            return "material_incomplete"
+        if task.report_type in self.image_evidence_types:
+            evidence = str(task.evidence or "").strip()
+            if not evidence or not Path(evidence).is_file():
+                return "image_evidence_required"
+        return None
 
     def _local_day_bounds(self, moment: datetime) -> tuple[str, str]:
         local = moment.astimezone(self.local_timezone)
@@ -929,6 +942,11 @@ class ReportService:
         )
 
     def confirm(self, task_id: int, *, expected_material_hash: str) -> Task:
+        problem = self.material_problem(self.store.get_task(task_id))
+        if problem == "material_incomplete":
+            raise MaterialError("report_type, explanation and evidence are required")
+        if problem == "image_evidence_required":
+            raise MaterialError("该举报原因需要上传证据图片文件，当前证据只是链接或文件不存在")
         return self.store.confirm(
             task_id, expected_material_hash=expected_material_hash
         )

@@ -26,7 +26,7 @@ from .core import (
     redact_sensitive,
 )
 from .collector import WeiboCollector, resolve_uid
-from .planner import load_rules, propose_or_default
+from .planner import image_evidence_types, load_rules, propose_or_default
 from .weibo_adapter import REAL_REPORT_BASE, WeiboAdapter
 
 STATIC = Path(__file__).resolve().with_name("static")
@@ -275,6 +275,13 @@ def create_app(service=None, owner=None, collector=None):
     # injects its own service (tests, probe tooling).
     submitter = owner if owner is not None else service.submitter
     real_mode = isinstance(submitter, WeiboAdapter)
+    # Which report types need an uploaded image is decided by the same rule
+    # table the drafter uses, so tasks queued by an earlier run are still
+    # gated after a restart. A broken file is reported by /api/collect.
+    try:
+        service.image_evidence_types = image_evidence_types(load_rules(rules_path))
+    except (KeyError, TypeError, ValueError):
+        service.image_evidence_types = frozenset()
 
     @asynccontextmanager
     async def lifespan(_):
@@ -358,6 +365,9 @@ def create_app(service=None, owner=None, collector=None):
             rules = load_rules(rules_path)
         except (KeyError, TypeError, ValueError) as error:
             raise DomainError("规则文件无法解析：{0}".format(error)) from error
+        # The same rules decide which report types need an uploaded image,
+        # so the confirmation gate cannot drift from the drafter.
+        service.image_evidence_types = image_evidence_types(rules)
         tasks = await service.collect_account(
             account,
             collector=collector,
@@ -410,8 +420,9 @@ def create_app(service=None, owner=None, collector=None):
             if task.state != "pending_review":
                 skipped.append({"task_id": task_id, "reason": task.state})
                 continue
-            if not all([task.report_type, task.explanation, task.evidence]):
-                skipped.append({"task_id": task_id, "reason": "material_incomplete"})
+            problem = service.material_problem(task)
+            if problem:
+                skipped.append({"task_id": task_id, "reason": problem})
                 continue
             if task.proposal_confidence == "default":
                 # A default fallback reason was never matched to the post,

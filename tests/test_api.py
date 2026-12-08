@@ -554,6 +554,70 @@ class ApiTest(unittest.TestCase):
         self.assertIn("passport.weibo.com", result["detail"])
         self.assertEqual(self.store.list_tasks(), [])
 
+    def test_confirm_batch_reports_a_type_that_needs_an_image(self):
+        rules = self.root / "rules.json"
+        rules.write_text(
+            json.dumps(
+                [
+                    {
+                        "key": "porn-vulgar",
+                        "report_type": "色情低俗/低俗信息",
+                        "keywords": ["低俗"],
+                        "explanation": "说明",
+                        "image_evidence": True,
+                    }
+                ],
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        os.environ["WEIBO_RULES_PATH"] = str(rules)
+        try:
+            self.start_app()
+            task = self.import_one("AbC123")
+            self.post("/api/material", {
+                "task_id": task["id"],
+                "report_type": "色情低俗/低俗信息",
+                "explanation": "说明",
+                "evidence": "https://weibo.com/123/AbC123",
+            })
+
+            status, result = self.post("/api/confirm-batch", {"task_ids": [task["id"]]})
+            self.assertEqual(status, 200, result)
+            self.assertEqual(result["confirmed"], [])
+            self.assertEqual(
+                result["skipped"],
+                [{"task_id": task["id"], "reason": "image_evidence_required"}],
+            )
+            self.assertEqual(self.store.get_task(task["id"]).state, "pending_review")
+
+            # The single confirm path refuses it for the same reason.
+            saved = self.store.get_task(task["id"])
+            status, body = self.post("/api/confirm", {
+                "task_id": task["id"],
+                "expected_material_hash": saved.material_hash,
+            })
+            self.assertEqual(status, 409, body)
+            self.assertIn("证据图片", body["detail"])
+
+            image = self.root / "shot.png"
+            image.write_bytes(b"local fixture image")
+            self.post("/api/material", {
+                "task_id": task["id"],
+                "report_type": "色情低俗/低俗信息",
+                "explanation": "说明",
+                "evidence": str(image),
+            })
+            saved = self.store.get_task(task["id"])
+            status, confirmed = self.post("/api/confirm", {
+                "task_id": task["id"],
+                "expected_material_hash": saved.material_hash,
+            })
+            self.assertEqual(status, 200, confirmed)
+            self.assertEqual(confirmed["state"], "confirmed")
+        finally:
+            os.environ.pop("WEIBO_RULES_PATH", None)
+
 
 if __name__ == "__main__":
     unittest.main()

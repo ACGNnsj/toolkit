@@ -22,6 +22,9 @@ class Rule:
     keywords: tuple
     explanation: str
     weight: int = 1
+    # Some report types only accept an uploaded image on the real form, so
+    # the post link alone is not evidence enough for them.
+    image_evidence: bool = False
 
 
 @dataclass(frozen=True)
@@ -155,9 +158,17 @@ def load_rules(path=None):
                 tuple(str(word) for word in item.get("keywords", [])),
                 str(item["explanation"]),
                 int(item.get("weight", 1)),
+                bool(item.get("image_evidence", False)),
             )
         )
     return rules or list(DEFAULT_RULES)
+
+
+def image_evidence_types(rules):
+    """Return the report types whose real form only accepts an image file."""
+    return frozenset(
+        rule.report_type for rule in rules if getattr(rule, "image_evidence", False)
+    )
 
 
 def _normalize(text):
