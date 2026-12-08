@@ -76,8 +76,17 @@ class PublishedAtTest(unittest.TestCase):
         self.assertEqual(parse_published("2026-12-07 17:23"), "2026-12-07T17:23:00+08:00")
 
     def test_rejects_relative_labels(self):
-        for value in ("2小时前", "12-5 22:51", ""):
+        for value in ("2小时前", "12-5 22:51", "", "昨天 22:51"):
             self.assertIsNone(parse_published(value))
+
+    def test_accepts_the_other_absolute_shapes_the_card_uses(self):
+        # The card title is normally "2026-12-07 17:23"; a second-precision
+        # title, a slashed date and a bare date are still absolute, so they
+        # are read instead of dropping the card.
+        self.assertEqual(parse_published("2026-12-07 17:23:45"), "2026-12-07T17:23:45+08:00")
+        self.assertEqual(parse_published("2026/12/07 17:23"), "2026-12-07T17:23:00+08:00")
+        self.assertEqual(parse_published("2026-12-07"), "2026-12-07T00:00:00+08:00")
+        self.assertEqual(parse_published("  2026-12-07   17:23 "), "2026-12-07T17:23:00+08:00")
 
 
 class WindowTest(unittest.TestCase):
@@ -340,6 +349,23 @@ class ScrollStopTest(unittest.IsolatedAsyncioTestCase):
         # Without growth tracking on the rendered cards the loop stopped
         # after three scrolls; it has to keep going until the budget ends.
         self.assertEqual(page.scrolls, max_scrolls)
+        self.assertIn("未覆盖完整", collector.coverage_note)
+
+    async def test_the_scroll_budget_follows_the_window(self):
+        from weibo_report.collector import WeiboCollector
+
+        self.assertEqual(WeiboCollector._scroll_budget(90), 40)
+        self.assertGreater(WeiboCollector._scroll_budget(365), 40)
+        self.assertLessEqual(WeiboCollector._scroll_budget(365), 400)
+        self.assertEqual(WeiboCollector._scroll_budget(1), 40)
+
+    async def test_a_wide_window_keeps_scrolling_past_the_ninety_day_budget(self):
+        frames = [[self.card("AbCdEf%03d" % index)] for index in range(400)]
+        collector, page, _ = self.collector_for(frames, 20)
+        await collector.collect("5890077522", days=365)
+        from weibo_report.collector import WeiboCollector
+
+        self.assertEqual(page.scrolls, WeiboCollector._scroll_budget(365))
         self.assertIn("未覆盖完整", collector.coverage_note)
 
     async def test_a_stalled_timeline_stops_after_three_idle_rounds(self):

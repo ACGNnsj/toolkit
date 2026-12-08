@@ -48,6 +48,24 @@ SELF_REPORT_MARKER = "无法投诉自己"
 # the page is a status notice instead of the form: there is nothing left to
 # submit, so the run must stop instead of reporting selector drift.
 RESTRICTED_MARKER = "该内容已被限制展示"
+# Refusal notices are short standalone blocks. Matching the marker against
+# the whole page would also hit the reported post body, so a target that
+# merely quotes the wording would be misread as a refusal.
+NOTICE_MAX_LENGTH = 60
+NOTICE_JS = r"""() => {
+  const panels = Array.from(document.querySelectorAll('.mod-warp'));
+  const roots = panels.length ? panels : [document.body];
+  const out = [];
+  for (const root of roots) {
+    const nodes = root.querySelectorAll("p, span, div, h1, h2, h3, h4, li");
+    for (const node of nodes) {
+      if (node.children.length) continue;
+      const text = (node.textContent || "").replace(/\s+/g, " ").trim();
+      if (text) out.push(text);
+    }
+  }
+  return out;
+}"""
 
 
 class Halted(Exception):
@@ -380,6 +398,28 @@ class WeiboAdapter:
             )
         )
 
+    async def _notice_texts(self, page):
+        """The short standalone lines the page shows instead of the form."""
+        try:
+            texts = await page.evaluate(NOTICE_JS)
+        except PlaywrightError:
+            return []
+        return [
+            str(text)
+            for text in texts or []
+            if len(str(text)) <= NOTICE_MAX_LENGTH
+        ]
+
+    @staticmethod
+    def _notice_code(notices):
+        for marker_text, code in (
+            (SELF_REPORT_MARKER, "self_report"),
+            (RESTRICTED_MARKER, "already_restricted"),
+        ):
+            if any(marker_text in text for text in notices):
+                return code
+        return None
+
     async def _assert_not_self_report(self, page, task, artifact_dir):
         """Stop when the page has no form because of the target itself.
 
@@ -388,24 +428,20 @@ class WeiboAdapter:
         complaints. Both are facts about the target, not selector drift, so they
         stop the queue with their own error code.
         """
-        # Give the notice a moment to render before the form check runs,
-        # otherwise a slow refusal would be reported as selector drift.
+        # The form settles it: a refusal page never renders the reason list,
+        # so a rendered form means the page is submittable no matter what the
+        # post body quotes. Only a page without the form is read as a refusal.
         deadline = time.monotonic() + min(3.0, self.action_timeout_ms / 1000)
         while time.monotonic() < deadline:
-            if await page.get_by_text(SELF_REPORT_MARKER, exact=False).count():
-                break
-            if await page.get_by_text(RESTRICTED_MARKER, exact=False).count():
-                break
             if await page.locator(CLASS_SELECTOR).count():
                 return
+            if self._notice_code(await self._notice_texts(page)):
+                break
             await page.wait_for_timeout(150)
-        for marker_text, code in (
-            (SELF_REPORT_MARKER, "self_report"),
-            (RESTRICTED_MARKER, "already_restricted"),
-        ):
-            marker = page.get_by_text(marker_text, exact=False)
-            if not await marker.count():
-                continue
+        if await page.locator(CLASS_SELECTOR).count():
+            return
+        code = self._notice_code(await self._notice_texts(page))
+        if code:
             image = await self._capture(page, task, artifact_dir, code.replace("_", "-"))
             raise Halted(
                 SubmissionResult(

@@ -80,6 +80,18 @@ textarea{width:100%;height:80px;margin:8px 0}
       '<p>继续投诉</p></div>';
     return;
   }
+  if (scenario === "quotes-refusal") {
+    // The reported post itself quotes the platform refusal wording. The form
+    // is present, so this must still be submittable: a whole page text match
+    // would misread the quote as a refusal page.
+    var quote = document.createElement("div");
+    quote.className = "post-preview";
+    quote.innerHTML = "<p>原帖：该内容已被限制展示？我不服，站方给个说法。</p>" +
+      "<p>原文：很遗憾，目前无法投诉自己 这句话到底谁写的</p>";
+    document.getElementById("root").insertBefore(
+      quote, document.getElementById("root").firstChild
+    );
+  }
   if (scenario === "target-mismatch") {
     document.getElementById("extra_data").value =
       "url=&type=1&rid=5279606504687637&uid=7750205600&r_uid=5890077522&from=99&getrid=5279606504687637";

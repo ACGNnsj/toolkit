@@ -18,7 +18,15 @@ from playwright.async_api import async_playwright
 from .core import DomainError
 
 BEIJING = timezone(timedelta(hours=8))
-DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$")
+# Absolute card titles only. Relative wording ("2 小时前") and year-less
+# "12-5 22:51" stay unparsed: filling in the missing parts would be a guess,
+# and the window filter has to stay exact.
+DATETIME_FORMATS = (
+    "%Y-%m-%d %H:%M",
+    "%Y-%m-%d %H:%M:%S",
+    "%Y/%m/%d %H:%M",
+    "%Y-%m-%d",
+)
 UID_RE = re.compile(r"^\d{5,20}$")
 POST_PATH_RE = re.compile(r"^/(\d{5,20})/([A-Za-z0-9]{6,32})/?$")
 STATUS_PATH_RE = re.compile(r"^/(?:status|detail)/([A-Za-z0-9]{6,32})/?$")
@@ -107,14 +115,16 @@ def _post_link_ids(card):
 
 def parse_published(value: str) -> str | None:
     """Turn the card's title timestamp into an ISO string in Beijing time."""
-    text = str(value or "").strip()
-    if not DATETIME_RE.match(text):
+    text = " ".join(str(value or "").split())
+    if not text:
         return None
-    try:
-        moment = datetime.strptime(text, "%Y-%m-%d %H:%M").replace(tzinfo=BEIJING)
-    except ValueError:
-        return None
-    return moment.isoformat()
+    for pattern in DATETIME_FORMATS:
+        try:
+            moment = datetime.strptime(text, pattern)
+        except ValueError:
+            continue
+        return moment.replace(tzinfo=BEIJING).isoformat()
+    return None
 
 
 def parse_cards(cards, uid: str) -> list[CollectedPost]:
@@ -271,6 +281,15 @@ class WeiboCollector:
     async def _visible_cards(self, page):
         return await page.evaluate(EXTRACT_JS)
 
+    @staticmethod
+    def _scroll_budget(days: int) -> int:
+        """Scroll budget for the window: a 90 day window needs about 40 screens.
+
+        A wider window has to scroll further; the cap keeps a stuck timeline
+        from scrolling forever, and running out of budget is reported.
+        """
+        return max(40, min(400, 40 * days // DEFAULT_DAYS))
+
     def _assert_weibo_page(self, page):
         """Stop unless the navigation actually landed on a weibo host.
 
@@ -294,9 +313,11 @@ class WeiboCollector:
         *,
         days: int = DEFAULT_DAYS,
         now: datetime | None = None,
-        max_scrolls: int = 40,
+        max_scrolls: int | None = None,
     ) -> list[CollectedPost]:
         uid = resolve_uid(account)
+        if max_scrolls is None:
+            max_scrolls = self._scroll_budget(days)
         moment = now or datetime.now(timezone.utc)
         page = await self._ensure_page()
         await page.goto("https://weibo.com/u/{0}".format(uid), wait_until="domcontentloaded")

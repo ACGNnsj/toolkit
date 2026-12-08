@@ -248,6 +248,15 @@ class WeiboAdapterContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(adapter.click_count, 0)
         self.assertTrue(result.evidence_image)
 
+    async def test_a_post_quoting_the_refusal_wording_is_still_submittable(self):
+        # The reported post body may quote "无法投诉自己" or "该内容已被限制展示".
+        # The form is present, so the run must go on; a whole page text match
+        # would stop it as a refusal.
+        adapter = await self.make_adapter(extra_query={"scenario": "quotes-refusal"})
+        result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "submitted", result.error_code)
+        self.assertEqual(adapter.click_count, 1)
+
     async def test_target_mismatch_stops_before_clicking(self):
         adapter = await self.make_adapter(extra_query={"scenario": "target-mismatch"})
         result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: None)
