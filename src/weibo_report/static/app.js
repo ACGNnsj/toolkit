@@ -155,6 +155,33 @@ $('#confirm-all-button').addEventListener('click', () => action(async () => {
     (reviewFirst.length ? '；另有 ' + reviewFirst.length + ' 条默认兜底建议需逐条核对' : '');
 }));
 
+$('#redraft-button').addEventListener('click', () => action(async () => {
+  // Only the posts no rule matched: those are the ones a model can add
+  // anything to, and the ones a human has not looked at yet.
+  const targets = current.tasks.filter((task) => task.state === 'pending_review'
+    && (!task.report_type || task.proposal_confidence === 'default'));
+  if (!targets.length) {
+    $('#redraft-status').textContent = '没有需要重拟的待审条目';
+    return;
+  }
+  if (!confirm('用模型逐条重新拟定 ' + targets.length + ' 条？期间会连续调用模型，请勿关闭页面。')) return;
+  const button = $('#redraft-button');
+  button.disabled = true;
+  $('#redraft-status').textContent = '模型重拟中，共 ' + targets.length + ' 条…';
+  try {
+    const result = await api('/api/redraft', { task_ids: targets.map((task) => task.id) });
+    const drafter = result.drafter || {};
+    const engine = drafter.engine === 'llm'
+      ? '（' + drafter.model + '：拟定 ' + drafter.drafted + ' 条，判定无可投诉 ' + drafter.declined
+        + ' 条，回退关键词 ' + drafter.fallback + ' 条，重试 ' + (drafter.retried || 0) + ' 次）'
+      : '（关键词规则，未配置模型）';
+    $('#redraft-status').textContent =
+      '重拟 ' + result.redrafted.length + ' 条，跳过 ' + result.skipped.length + ' 条' + engine;
+  } finally {
+    button.disabled = false;
+  }
+}));
+
 $('#run-button').addEventListener('click', () => action(async () => {
   const button = $('#run-button');
   button.disabled = true;

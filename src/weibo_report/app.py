@@ -337,6 +337,24 @@ def create_app(service=None, owner=None, collector=None):
             raise HTTPException(status_code=404, detail="unknown fixture")
         return FileResponse(STATIC / "fixture.html")
 
+    def _rules():
+        try:
+            return load_rules(rules_path)
+        except (KeyError, TypeError, ValueError) as error:
+            raise DomainError("规则文件无法解析：{0}".format(error)) from error
+
+    def _drafter(rules, default_type=""):
+        # The model is optional and read per request, so adding a key or
+        # switching it off needs no restart; with no key configured the
+        # keyword scorer drafts exactly as before.
+        try:
+            config = load_llm_config(
+                os.environ.get("WEIBO_LLM_CONFIG") or data_dir / "llm.json"
+            )
+        except ValueError as error:
+            raise DomainError("模型配置无法解析：{0}".format(error)) from error
+        return build_planner(rules, config, default_type=default_type)
+
     @app.get("/api/state")
     async def get_state():
         return state()
@@ -365,23 +383,11 @@ def create_app(service=None, owner=None, collector=None):
         ).strip()
         if default_type and "/" not in default_type:
             raise DomainError("default_type 需写成 一级类型/具体原因")
-        try:
-            rules = load_rules(rules_path)
-        except (KeyError, TypeError, ValueError) as error:
-            raise DomainError("规则文件无法解析：{0}".format(error)) from error
+        rules = _rules()
         # The same rules decide which report types need an uploaded image,
         # so the confirmation gate cannot drift from the drafter.
         service.image_evidence_types = image_evidence_types(rules)
-        # The model is optional and read per request, so adding a key or
-        # switching it off needs no restart; with no key configured the
-        # keyword scorer drafts exactly as before.
-        try:
-            llm_config = load_llm_config(
-                os.environ.get("WEIBO_LLM_CONFIG") or data_dir / "llm.json"
-            )
-        except ValueError as error:
-            raise DomainError("模型配置无法解析：{0}".format(error)) from error
-        drafter = build_planner(rules, llm_config, default_type=default_type)
+        drafter = _drafter(rules, default_type)
         tasks = await service.collect_account(
             account, collector=collector, planner_propose=drafter, days=days
         )
@@ -393,6 +399,27 @@ def create_app(service=None, owner=None, collector=None):
         if note:
             payload["coverage_note"] = note
         return payload
+
+    @app.post("/api/redraft")
+    async def redraft(body=Body(...)):
+        """Ask the drafter again about posts already queued for review."""
+        body = required_object(body)
+        raw_ids = body.get("task_ids")
+        if not isinstance(raw_ids, list) or not raw_ids:
+            raise DomainError("task_ids must be a non-empty list")
+        if any(type(value) is not int or value <= 0 for value in raw_ids):
+            raise DomainError("task_ids must contain positive integers")
+        rules = _rules()
+        service.image_evidence_types = image_evidence_types(rules)
+        drafter = _drafter(rules)
+        redrafted, skipped = await service.redraft(
+            raw_ids, planner_propose=drafter
+        )
+        return {
+            "redrafted": [asdict(task) for task in redrafted],
+            "skipped": skipped,
+            "drafter": drafter.summary(),
+        }
 
     @app.post("/api/material")
     async def material(body=Body(...)):

@@ -57,12 +57,24 @@ class ApiTest(unittest.TestCase):
         self.server = None
         self.thread = None
         self.collector = None
+        # Point the app at the temporary directory and keep it off any real
+        # endpoint: a developer with data/llm.json would otherwise turn a
+        # unit test into live model calls.
+        self._env = mock.patch.dict(
+            os.environ,
+            {
+                "WEIBO_REPORT_DATA_DIR": str(self.root / "data"),
+                "WEIBO_LLM_DISABLE": "1",
+            },
+        )
+        self._env.start()
 
     def tearDown(self):
         if self.server is not None:
             self.server.should_exit = True
             self.thread.join(10)
             self.assertFalse(self.thread.is_alive(), "uvicorn did not stop")
+        self._env.stop()
         self.temp.cleanup()
 
     def start_app(self, outcomes=(), submitter=None):
@@ -834,6 +846,128 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(status, 409, result)
         self.assertIn("模型配置无法解析", result["detail"])
 
+    def stub_model(self, report_type, quote):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        draft = json.dumps({
+            "report_type": report_type,
+            "quote": quote,
+            "explanation": "疑似违规，请站方核实处理。",
+            "confidence": "medium",
+        }, ensure_ascii=False)
+        body = json.dumps({"choices": [{"message": {"content": draft}}]}).encode("utf-8")
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0) or 0))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                return None
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return "http://127.0.0.1:{0}/v1".format(server.server_address[1])
+
+    def collect_plain_post(self):
+        from weibo_report.collector import CollectedPost
+
+        class StubCollector:
+            coverage_note = ""
+
+            async def collect(self, account, **kwargs):
+                return [
+                    CollectedPost(
+                        "https://weibo.com/5890077522/RuR8hmRNM",
+                        "RuR8hmRNM",
+                        "2026-12-02T10:00:00+08:00",
+                        "今天食堂的番茄炒蛋有点咸",
+                        None,
+                        "5890077522",
+                    )
+                ]
+
+            async def close(self):
+                return None
+
+        self.collector = StubCollector()
+        self.start_app()
+        status, result = self.post("/api/collect", {"account": "5890077522"})
+        self.assertEqual(status, 200, result)
+        return result["tasks"][0]
+
+    def enable_model(self, base_url):
+        return mock.patch.dict(os.environ, {
+            "WEIBO_LLM_BASE_URL": base_url,
+            "WEIBO_LLM_API_KEY": "sk-test-key",
+            "WEIBO_LLM_MODEL": "stub-model",
+            "WEIBO_LLM_TIMEOUT": "5",
+        })
+
+    def test_redraft_asks_the_model_again_for_a_blank_proposal(self):
+        task = self.collect_plain_post()
+        self.assertEqual(task["report_type"], "")
+        base_url = self.stub_model("违规营销/标题党、带节奏", "番茄炒蛋")
+        with self.enable_model(base_url):
+            os.environ.pop("WEIBO_LLM_DISABLE", None)
+            status, result = self.post("/api/redraft", {"task_ids": [task["id"]]})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(len(result["redrafted"]), 1)
+        redone = result["redrafted"][0]
+        self.assertEqual(redone["report_type"], "违规营销/标题党、带节奏")
+        self.assertEqual(redone["state"], "pending_review")
+        self.assertIn("规则=llm:stub-model", redone["proposal_notes"])
+        self.assertIn("命中=番茄炒蛋", redone["proposal_notes"])
+        self.assertEqual(redone["evidence"], task["evidence"])
+
+    def test_redraft_leaves_a_task_a_human_already_edited(self):
+        task = self.collect_plain_post()
+        status, saved = self.post("/api/material", {
+            "task_id": task["id"],
+            "report_type": "人身攻击/侮辱谩骂",
+            "explanation": "我人工写的说明",
+            "evidence": task["evidence"],
+        })
+        self.assertEqual(status, 200, saved)
+        base_url = self.stub_model("违规营销/标题党、带节奏", "番茄炒蛋")
+        with self.enable_model(base_url):
+            os.environ.pop("WEIBO_LLM_DISABLE", None)
+            status, result = self.post("/api/redraft", {"task_ids": [task["id"]]})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["redrafted"], [])
+        self.assertEqual(result["skipped"][0]["reason"], "edited_by_operator")
+
+    def test_redraft_skips_confirmed_tasks_and_unknown_ids(self):
+        task = self.collect_plain_post()
+        status, saved = self.post("/api/material", {
+            "task_id": task["id"],
+            "report_type": "违规营销/标题党、带节奏",
+            "explanation": "说明",
+            "evidence": task["evidence"],
+        })
+        self.assertEqual(status, 200, saved)
+        status, confirmed = self.post("/api/confirm", {
+            "task_id": task["id"],
+            "expected_material_hash": saved["material_hash"],
+        })
+        self.assertEqual(status, 200, confirmed)
+        status, result = self.post("/api/redraft", {"task_ids": [task["id"], 999999]})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["redrafted"], [])
+        reasons = [row["reason"] for row in result["skipped"]]
+        self.assertEqual(reasons, ["confirmed", "not_found"])
+
+    def test_redraft_rejects_bad_id_lists(self):
+        self.start_app()
+        for body in ({}, {"task_ids": []}, {"task_ids": "1"}, {"task_ids": [0]}, {"task_ids": [True]}):
+            status, result = self.post("/api/redraft", body)
+            self.assertEqual(status, 409, body)
 
 if __name__ == "__main__":
     unittest.main()

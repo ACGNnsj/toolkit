@@ -11,6 +11,7 @@ submitted without an explicit confirmation.
 import asyncio
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -235,6 +236,10 @@ def _best(scores, repost_of):
 LLM_RULE_KEY_PREFIX = "llm:"
 MAX_QUOTE_LENGTH = 60
 FALLBACK_NOTE = "已回退关键词规则"
+# A free endpoint answers 429 after a handful of calls; retry those once.
+RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+RETRY_ATTEMPTS = 2
+RETRY_BACKOFF_SECONDS = 2.0
 
 LLM_SYSTEM_PROMPT = """你是微博投诉理由的拟定助手。只做判断和填表，不评价作者，不推测动机。
 
@@ -296,7 +301,7 @@ class LlmPlanner:
         self.default_type = default_type
         self.max_quote_length = max_quote_length
         self.report_types = tuple(sorted({rule.report_type for rule in self.rules}))
-        self.stats = {"drafted": 0, "declined": 0, "fallback": 0}
+        self.stats = {"drafted": 0, "declined": 0, "fallback": 0, "retried": 0}
         self._chat = chat or llm.chat
 
     @property
@@ -311,6 +316,7 @@ class LlmPlanner:
             "drafted": self.stats["drafted"],
             "declined": self.stats["declined"],
             "fallback": self.stats["fallback"],
+            "retried": self.stats["retried"],
         }
 
     def prompt(self, text, repost_of=None):
@@ -332,9 +338,7 @@ class LlmPlanner:
                 text, self.rules, repost_of=repost_of, default_type=self.default_type
             )
         try:
-            proposal = self._read(
-                self._chat(self.config, self.prompt(text, repost_of)), text, repost_of
-            )
+            proposal = self._read(self._reply(text, repost_of), text, repost_of)
         except (llm.LlmError, ValueError) as error:
             self.stats["fallback"] += 1
             return self._fallback(
@@ -342,6 +346,23 @@ class LlmPlanner:
             )
         self.stats["drafted" if proposal.report_type else "declined"] += 1
         return proposal
+
+    def _reply(self, text, repost_of):
+        """Ask the model, retrying transient failures once before giving up.
+
+        A free endpoint starts answering 429 after a handful of calls, so a
+        single attempt would quietly turn most of an account into keyword
+        fallbacks. Only busy or server-side statuses are retried; a bad key
+        or a rejected type still fails on the first try.
+        """
+        for attempt in range(RETRY_ATTEMPTS):
+            try:
+                return self._chat(self.config, self.prompt(text, repost_of))
+            except llm.LlmError as error:
+                if attempt + 1 >= RETRY_ATTEMPTS or error.status not in RETRY_STATUSES:
+                    raise
+                self.stats["retried"] += 1
+                time.sleep(RETRY_BACKOFF_SECONDS * (attempt + 1))
 
     def __call__(self, text, repost_of=None):
         """The collector runs inside the event loop, so the HTTP call gets a thread."""

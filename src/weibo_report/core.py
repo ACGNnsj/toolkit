@@ -444,6 +444,55 @@ class SQLiteStore:
             )
             return self._get(conn, task_id)
 
+    def material_edited(self, task_id: int) -> bool:
+        """True when a human already saved this task's material."""
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM task_events WHERE task_id = ? AND event_type = 'material_updated' LIMIT 1",
+                (task_id,),
+            ).fetchone()
+            return row is not None
+
+    def update_proposal(
+        self,
+        task_id: int,
+        *,
+        report_type: str,
+        explanation: str,
+        proposal_confidence: str | None,
+        proposal_notes: str | None,
+    ) -> Task:
+        """Replace a pending task's drafted reason; the evidence stays as it is."""
+        with self._lock, self._connection() as conn:
+            task = self._get(conn, task_id)
+            if task.state != "pending_review":
+                raise MaterialError("a proposal can only change in pending_review")
+            report_type = (report_type or "").strip()
+            explanation = (explanation or "").strip()
+            digest = material_hash(report_type, explanation, task.evidence)
+            conn.execute(
+                """UPDATE tasks SET report_type = ?, explanation = ?,
+                   proposal_confidence = ?, proposal_notes = ?, material_hash = ?,
+                   updated_at = ?
+                   WHERE id = ? AND state = 'pending_review'""",
+                (
+                    report_type,
+                    explanation,
+                    proposal_confidence,
+                    proposal_notes,
+                    digest,
+                    self.clock(),
+                    task_id,
+                ),
+            )
+            self._event(
+                conn,
+                task_id,
+                "redrafted",
+                {"report_type": report_type, "proposal_confidence": proposal_confidence},
+            )
+            return self._get(conn, task_id)
+
     def list_tasks(self) -> list[Task]:
         with self._connection() as conn:
             rows = conn.execute("SELECT * FROM tasks ORDER BY id").fetchall()
@@ -926,6 +975,46 @@ class ReportService:
             if all(existing.id != task.id for existing in imported):
                 imported.append(task)
         return imported
+
+    async def redraft(
+        self, task_ids, *, planner_propose
+    ) -> tuple[list[Task], list[dict]]:
+        """Run the drafter again over queued posts, leaving evidence alone.
+
+        A task the operator has already saved is off limits: that save means
+        a human decided what this complaint should say, and a model must not
+        overwrite it. Submitted tasks are never touched either.
+        """
+        redrafted: list[Task] = []
+        skipped: list[dict] = []
+        for task_id in task_ids:
+            try:
+                task = self.store.get_task(task_id)
+            except DomainError:
+                skipped.append({"task_id": task_id, "reason": "not_found"})
+                continue
+            if task.state != "pending_review":
+                skipped.append({"task_id": task_id, "reason": task.state})
+                continue
+            if not (task.source_text or "").strip():
+                skipped.append({"task_id": task_id, "reason": "no_source_text"})
+                continue
+            if self.store.material_edited(task_id):
+                skipped.append({"task_id": task_id, "reason": "edited_by_operator"})
+                continue
+            proposal = planner_propose(task.source_text, repost_of=task.repost_of)
+            if inspect.isawaitable(proposal):
+                proposal = await proposal
+            redrafted.append(
+                self.store.update_proposal(
+                    task_id,
+                    report_type=proposal.report_type,
+                    explanation=proposal.explanation,
+                    proposal_confidence=proposal.confidence,
+                    proposal_notes=_proposal_notes(proposal),
+                )
+            )
+        return redrafted, skipped
 
     async def collect_account(
         self,

@@ -21,6 +21,10 @@ MAX_RESPONSE_BYTES = 64 * 1024
 class LlmError(Exception):
     """A failure the planner turns into a keyword fallback, never a crash."""
 
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
 
 @dataclass(frozen=True)
 class LlmConfig:
@@ -148,7 +152,10 @@ def chat(config, messages, *, timeout=None):
             detail = error.read(400).decode("utf-8", "replace")
         except OSError:
             detail = ""
-        raise LlmError("http {0} {1}".format(error.code, _scrub(detail, config)).strip()) from error
+        raise LlmError(
+            "http {0} {1}".format(error.code, _scrub(detail, config)).strip(),
+            status=error.code,
+        ) from error
     except (urllib.error.URLError, OSError, ValueError) as error:
         raise LlmError("endpoint unreachable: {0}".format(_scrub(error, config))) from error
     if len(raw) > MAX_RESPONSE_BYTES:

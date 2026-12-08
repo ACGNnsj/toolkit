@@ -31,6 +31,8 @@
       <p>暂停：<strong id="paused">否</strong>；实际提交间隔：<span id="interval"></span> 秒；每日成功上限：<span id="daily-limit"></span>；模式：<span id="mode"></span></p>
       <button id="pause-toggle" type="button">切换队列暂停</button>
       <button id="confirm-all-button" type="button">确认全部待审任务</button>
+      <button id="redraft-button" type="button">用模型重拟没命中的待审项</button>
+      <span id="redraft-status" role="status"></span>
       <button id="run-button" type="button">批量提交已确认</button>
       <span id="queue-status" role="status"></span>
     </section>

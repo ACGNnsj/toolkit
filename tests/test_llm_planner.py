@@ -272,6 +272,64 @@ class AsyncCollectTest(unittest.TestCase):
         self.assertIn("规则=llm:test-model", tasks[0].proposal_notes)
         self.assertIn("命中=刷单兼职日结", tasks[0].proposal_notes)
 
+class BusyEndpointTest(unittest.TestCase):
+    """A free endpoint rate-limits; one retry must save the draft."""
+
+    TEXT = "澳门线上赌场，注册就送彩金，日赚上千，加V了解"
+
+    class Scripted:
+        def __init__(self, outcomes):
+            self.outcomes = list(outcomes)
+            self.calls = 0
+
+        def __call__(self, config, messages, **kwargs):
+            self.calls += 1
+            outcome = self.outcomes.pop(0)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+    def run_planner(self, outcomes):
+        chat = self.Scripted(outcomes)
+        planner = LlmPlanner(config=configured(), chat=chat)
+        slept = []
+        with mock.patch("weibo_report.planner.time.sleep", slept.append):
+            proposal = planner.propose(self.TEXT)
+        return proposal, planner, chat, slept
+
+    def test_a_busy_endpoint_is_retried_and_then_drafts(self):
+        busy = llm.LlmError("http 429 Too Many Requests", status=429)
+        proposal, planner, chat, slept = self.run_planner(
+            [busy, reply("违法信息/赌博", "澳门线上赌场")]
+        )
+        self.assertEqual(chat.calls, 2)
+        self.assertEqual(proposal.report_type, "违法信息/赌博")
+        self.assertEqual(planner.summary()["drafted"], 1)
+        self.assertEqual(planner.summary()["fallback"], 0)
+        self.assertEqual(planner.summary()["retried"], 1)
+        self.assertEqual(len(slept), 1)
+
+    def test_a_persistent_rate_limit_still_falls_back(self):
+        busy = llm.LlmError("http 429 Too Many Requests", status=429)
+        proposal, planner, chat, slept = self.run_planner([busy, busy])
+        self.assertEqual(chat.calls, 2)
+        self.assertEqual(planner.summary()["fallback"], 1)
+        self.assertTrue(any("模型拟定失败" in note for note in proposal.notes))
+        self.assertEqual(len(slept), 1)
+
+    def test_a_rejected_key_is_not_retried(self):
+        denied = llm.LlmError("http 401 unauthorized", status=401)
+        proposal, planner, chat, slept = self.run_planner([denied])
+        self.assertEqual(chat.calls, 1)
+        self.assertEqual(slept, [])
+        self.assertEqual(planner.summary()["retried"], 0)
+
+    def test_an_unreachable_endpoint_is_not_retried(self):
+        down = llm.LlmError("endpoint unreachable: timed out")
+        proposal, planner, chat, slept = self.run_planner([down])
+        self.assertEqual(chat.calls, 1)
+        self.assertEqual(planner.summary()["fallback"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
