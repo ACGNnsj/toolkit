@@ -328,6 +328,17 @@ failed 分为两种：点击前失败（本地环境问题，如浏览器可执�
 - frozen 数据根：`app.default_data_dir()` 在 frozen 时默认 %LOCALAPPDATA%/WeiboBatchReport，WEIBO_REPORT_DATA_DIR 仍优先；非 frozen 维持 PROJECT_ROOT/data。probe 与 create_app 共用同一解析。首启迁移只在新根无 report.sqlite3 且 exe 同级 data/report.sqlite3 存在时整库复制，并核对 foreign_key_check 为空、integrity_check=ok、任务数不变；失败删副本、留原地告警，不覆盖已有新库。STATIC 仍走 Path(__file__).with_name(static)，spec datas 收 static 到 _MEIPASS/weibo_report/static。单实例互斥体名不变。
 - 生产 spec 真源：packaging/weibo-report.spec（入口 packaging/entry.py 等价 python -m weibo_report，不带探针钩子），collect_all(playwright)、排除 headless shell 与 tkinter/matplotlib/numpy/pandas；PyInstaller 6.22.3 只在 packaging/requirements-build.txt 单独声明，不进 requirements.lock。构建、冷启、体积与无 env 全链路验收数值见 #28 resolution 评论（本节只记口径，不复制大表）。
 
+### 10.10 图片 OCR 取证实测（#29，2026-12-10）
+
+- collector 的 EXTRACT_JS 新增 pics（img.currentSrc 按篇去重，CollectedPost.pics），parse_cards 只保留首图用于拟定、其余留作取证。
+- evidence_fetch.download_evidence_image：后缀 png/jpg/jpeg + 魔数 + 10MB 本地保守上限（平台公开口径 <20M，10MB 为本地值）+ 数据根归属校验，落 evidence/collected-<稳定ID>-<序号>。
+- ocr.py 解释器隔离：主程序 3.12，RapidOCR+onnxruntime、WinRT 经 py -3.14 子进程（无 winrt 包时只 RapidOCR 判定，不崩）。
+- 双证门槛：命中框 >=0.80 且 Windows 同词一致→放行拟定类型（仍走人工确认）；0.60–0.80/不一致封顶 low + 待看图；<0.60/零框/失败→待看图。score 不单独裁决。
+- planner.propose_ocr 规则键 ocr:rapidocr+windows，notes 含来源=OCR、双引擎一致、框数、最低 score、命中=，未过标记待看图 low。
+- core.collect_account 串联下载→OCR→propose；ocr_matched 才写 evidence 文件（文件/链接两种互斥形态不变），否则回退 post.url；OCR 异常回退文本拟定并强制 low。
+- 待看图只能人工单条确认：/api/confirm-batch 跳过 needs_manual_review（仍 pending_review），前端 needsManualView 同步判待看图、accept 按 current.image_suffixes（真实模式含 webp）。
+- GET /api/collected-image/{task_id} 只服务数据根内取证图（URL evidence 仍 404）。
+- 验证：全量 274 项通过（250 基线 +24 新增），TEMP=D:/toolkit/artifacts/test-tmp，Chromium 149.0.7827.55。
 ## 11. 实施拆分与验收
 
 | 阶段 | 交付 | 验收 |

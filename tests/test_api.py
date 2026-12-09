@@ -1047,3 +1047,71 @@ class ApiTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ManualReviewBatchTest(unittest.TestCase):
+    def setUp(self):
+        self.test_case = ApiTest()
+        self.test_case.setUp()
+
+    def tearDown(self):
+        self.test_case.tearDown()
+
+    def test_confirm_batch_skips_manual_review_posts(self):
+        self.test_case.start_app()
+        task = self.test_case.import_one("Ocr123")
+        self.test_case.post("/api/material", {
+            "task_id": task["id"],
+            "report_type": "诈骗信息/兼职诈骗",
+            "explanation": "说明",
+            "evidence": "C:/tmp/evidence/collected-Ocr123-1.jpg",
+        })
+        payload = self.test_case.store.get_task(task["id"])
+        self.test_case.store.update_proposal(
+            task["id"],
+            report_type=payload.report_type,
+            explanation=payload.explanation,
+            proposal_confidence="low",
+            proposal_notes="待看图：OCR 未通过双证门槛，请看图核对命中词",
+        )
+        status, result = self.test_case.post("/api/confirm-batch", {
+            "task_ids": [task["id"]],
+        })
+        self.assertEqual(status, 200, result)
+        self.assertEqual(result["confirmed"], [])
+        self.assertEqual(
+            result["skipped"],
+            [{"task_id": task["id"], "reason": "needs_manual_review"}],
+        )
+        self.assertEqual(self.test_case.store.get_task(task["id"]).state, "pending_review")
+    def test_collected_image_serves_the_fetched_picture_only_inside_artifacts(self):
+        self.test_case.start_app()
+        folder = self.test_case.root / 'artifacts' / 'evidence'
+        folder.mkdir(parents=True, exist_ok=True)
+        picture = folder / 'collected-OcrImg1-1.jpg'
+        payload = b'\xff\xd8\xff\xe0' + b'x' * 100
+        picture.write_bytes(payload)
+        task = self.test_case.store.import_collected(
+            'https://weibo.com/123/OcrImg1',
+            report_type='诈骗信息/兼职诈骗',
+            explanation='说明',
+            evidence=str(picture),
+            source_text='看图',
+            proposal_confidence='low',
+            proposal_notes='待看图：OCR 未通过双证门槛，请看图核对命中词',
+        )
+        raw = urllib.request.urlopen(f'{self.test_case.base_url}/api/collected-image/{task.id}')
+        self.assertEqual(raw.status, 200)
+        self.assertEqual(raw.headers.get_content_type(), 'image/jpeg')
+        self.assertEqual(raw.read(), payload)
+        link_task = self.test_case.store.import_collected(
+            'https://weibo.com/123/OcrImg2',
+            report_type='诈骗信息/兼职诈骗',
+            explanation='说明',
+            evidence='https://weibo.com/123/OcrImg2',
+            source_text='看图',
+            proposal_confidence='low',
+            proposal_notes='待看图：OCR 未通过双证门槛，请看图核对命中词',
+        )
+        status, _ = self.test_case.request('GET', f'/api/collected-image/{link_task.id}')
+        self.assertEqual(status, 404)

@@ -16,6 +16,7 @@ from weibo_report.core import (
     SQLiteStore,
     SubmissionResult,
 )
+from weibo_report.ocr import OcrBox
 from weibo_report.planner import propose
 
 
@@ -84,7 +85,7 @@ class CollectAccountTest(unittest.TestCase):
         store.set_paused(False)
         return service, store, submitter
 
-    def post(self, status_id, text, published_at="2026-12-01T10:00:00+08:00", repost_of=None):
+    def post(self, status_id, text, published_at="2026-12-01T10:00:00+08:00", repost_of=None, pics=()):
         return CollectedPost(
             url="https://weibo.com/5890077522/{0}".format(status_id),
             status_id=status_id,
@@ -92,7 +93,104 @@ class CollectAccountTest(unittest.TestCase):
             text=text,
             repost_of=repost_of,
             author_uid="5890077522",
+            pics=pics,
         )
+
+    def test_pic_post_downloads_fetched_image_and_uses_it_as_evidence(self):
+        service, store, _ = self.make_service()
+
+        def fetch(url):
+            return b"\xff\xd8\xff\xe0" + b"x" * 100
+
+        def runner(image_path, *, python, version, timeout):
+            return {
+                "boxes": [{"text": "刷单兼职日结", "score": 0.86}],
+                "windows_lines": ["刷单兼职日结"],
+                "min_score": 0.86,
+                "n_boxes": 1,
+            }
+
+        post = self.post(
+            "PicAbc123",
+            "看图",
+            pics=("https://wx1.sinaimg.cn/large/abc.jpg",),
+        )
+        tasks = asyncio.run(
+            service.collect_account(
+                "5890077522",
+                collector=FakeCollector([post]),
+                planner_propose=lambda text, repost_of=None: propose(text, repost_of=repost_of),
+                ocr_runner=runner,
+                evidence_fetch=fetch,
+            )
+        )
+        self.assertEqual(len(tasks), 1)
+        task = tasks[0]
+        self.assertEqual(task.state, "pending_review")
+        self.assertEqual(task.report_type, "诈骗信息/兼职诈骗")
+        self.assertIn("来源=OCR", task.proposal_notes or "")
+        self.assertIn("collected-PicAbc123-", task.evidence)
+        self.assertTrue(Path(task.evidence).is_file())
+        self.assertNotIn("待看图", task.proposal_notes or "")
+
+    def test_pic_post_without_ocr_hit_keeps_link_evidence_and_marks_review(self):
+        service, store, _ = self.make_service()
+
+        def fetch(url):
+            return b"\xff\xd8\xff\xe0" + b"x" * 100
+
+        def runner(image_path, *, python, version, timeout):
+            return {
+                "boxes": [{"text": "今天天气不错", "score": 0.9}],
+                "windows_lines": ["今天天气不错"],
+                "min_score": 0.9,
+                "n_boxes": 1,
+            }
+
+        post = self.post(
+            "PicDef456",
+            "刷单兼职日结，加微信领任务",
+            pics=("https://wx1.sinaimg.cn/large/abc.jpg",),
+        )
+        tasks = asyncio.run(
+            service.collect_account(
+                "5890077522",
+                collector=FakeCollector([post]),
+                planner_propose=lambda text, repost_of=None: propose(text, repost_of=repost_of),
+                ocr_runner=runner,
+                evidence_fetch=fetch,
+            )
+        )
+        task = tasks[0]
+        self.assertEqual(task.report_type, "诈骗信息/兼职诈骗")
+        self.assertEqual(task.evidence, post.url)
+        self.assertIn("待看图", task.proposal_notes or "")
+        self.assertEqual(task.proposal_confidence, "low")
+
+    def test_pic_download_failure_falls_back_without_aborting(self):
+        service, store, _ = self.make_service()
+
+        def fetch(url):
+            raise RuntimeError("图片源不可达")
+
+        post = self.post(
+            "PicGhi789",
+            "今天天气不错",
+            pics=("https://wx1.sinaimg.cn/large/abc.jpg",),
+        )
+        text_only = self.post("RuR8hmRNM", "刷单兼职日结，加微信领任务")
+        tasks = asyncio.run(
+            service.collect_account(
+                "5890077522",
+                collector=FakeCollector([post, text_only]),
+                planner_propose=lambda text, repost_of=None: propose(text, repost_of=repost_of),
+                evidence_fetch=fetch,
+            )
+        )
+        self.assertEqual(len(tasks), 2)
+        self.assertIn("待看图", tasks[0].proposal_notes or "")
+        self.assertEqual(tasks[0].evidence, post.url)
+        self.assertEqual(tasks[1].report_type, "诈骗信息/兼职诈骗")
 
     def test_collect_queues_each_post_with_its_proposal(self):
         service, store, _ = self.make_service()

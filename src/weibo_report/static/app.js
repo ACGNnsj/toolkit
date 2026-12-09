@@ -22,6 +22,22 @@ async function api(path, body) {
 
 const STATE_LABEL = { dismissed: '不举报' };
 
+function needsManualView(task) {
+  // OCR evidence the machine could not certify: the operator looks at the
+  // picture before this is confirmed, and a batch never takes it along.
+  return (task.proposal_notes || '').includes('待看图');
+}
+
+function acceptAttr() {
+  // Follow the server's gate instead of a second hardcoded list, so a webp
+  // picked in real mode cannot read as ready and fail at the upload.
+  const suffixes = current.image_suffixes && current.image_suffixes.length
+    ? current.image_suffixes
+    : ['.png', '.jpg', '.jpeg'];
+  const types = suffixes.map((suffix) => 'image/' + suffix.replace('.', '').replace('jpg', 'jpeg'));
+  return ' accept="' + [...new Set(types)].join(',') + '"';
+}
+
 function taskHtml(task) {
   const id = task.id;
   const editable = task.state === 'pending_review';
@@ -46,8 +62,9 @@ function taskHtml(task) {
     '<label>举报类型 <input id="report-type-' + id + '" value="' + escapeHtml(task.report_type) + '" ' + (editable ? '' : 'disabled') + '></label>' +
     '<label>说明 <textarea id="explanation-' + id + '" ' + (editable ? '' : 'disabled') + '>' + escapeHtml(task.explanation) + '</textarea></label>' +
     '<label>证据 <textarea id="evidence-' + id + '" ' + (editable ? '' : 'disabled') + '>' + escapeHtml(task.evidence) + '</textarea></label>' +
+    (needsManualView(task) ? '<p class="meta"><a id="collected-image-' + id + '" href="/api/collected-image/' + id + '" target="_blank" rel="noopener">看取证图核对</a></p>' : '') +
     (editable ?
-      '<label>上传证据图片 <input type="file" id="evidence-file-' + id + '" accept="image/png,image/jpeg,image/webp"></label>' +
+      '<label>上传证据图片 <input type="file" id="evidence-file-' + id + '"' + acceptAttr() + '></label>' +
       '<button id="save-' + id + '" data-action="save" data-id="' + id + '" type="button">保存并检查材料</button>' +
       '<span id="material-status-' + id + '" role="status"></span>' +
       '<button id="confirm-' + id + '" data-action="confirm" data-id="' + id + '" type="button">仅确认当前材料</button>' +
@@ -172,11 +189,14 @@ $('#confirm-all-button').addEventListener('click', () => action(async () => {
   // A default fallback reason never matched the post, so it must be read
   // one by one; the batch only takes the proposals that did match.
   const reviewFirst = pending.filter((task) => task.proposal_confidence === 'default');
-  const batch = pending.filter((task) => task.proposal_confidence !== 'default');
+  const manualView = pending.filter(needsManualView);
+  const batch = pending.filter((task) => task.proposal_confidence !== 'default' && !needsManualView(task));
   if (!batch.length) {
     $('#queue-status').textContent = reviewFirst.length
       ? '剩下 ' + reviewFirst.length + ' 条是默认兜底建议，需逐条核对后确认'
-      : '没有待确认任务';
+      : manualView.length
+        ? '剩下 ' + manualView.length + ' 条待看图，需打开取证图核对后再逐条确认'
+        : '没有待确认任务';
     return;
   }
   const result = await api('/api/confirm-batch', {
@@ -184,7 +204,8 @@ $('#confirm-all-button').addEventListener('click', () => action(async () => {
   });
   $('#queue-status').textContent =
     '已确认 ' + result.confirmed.length + ' 条，跳过 ' + result.skipped.length + ' 条' +
-    (reviewFirst.length ? '；另有 ' + reviewFirst.length + ' 条默认兜底建议需逐条核对' : '');
+    (reviewFirst.length ? '；另有 ' + reviewFirst.length + ' 条默认兜底建议需逐条核对' : '') +
+    (manualView.length ? '；另有 ' + manualView.length + ' 条待看图需看图核对' : '');
 }));
 
 $('#redraft-button').addEventListener('click', () => action(async () => {

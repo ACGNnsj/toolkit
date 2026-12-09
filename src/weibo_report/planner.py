@@ -252,6 +252,52 @@ def propose_or_default(text, rules=None, *, repost_of=None, default_type="") -> 
     )
 
 
+OCR_RULE_KEY = "ocr:rapidocr+windows"
+
+
+def propose_ocr(assessment, rules=None) -> Proposal:
+    """Draft from OCR text only, keeping the dual-evidence verdict visible.
+
+    OCR text is a separate source from the account's own words, so it never
+    goes through own_text(). A pass can become a normal proposal; a capped
+    or manual verdict is left for the operator to look at the image.
+    """
+    rules = list(rules) if rules is not None else list(DEFAULT_RULES)
+    words = tuple(str(word) for word in (getattr(assessment, "hit_words", ()) or ()) if str(word).strip())
+    text = " ".join(words)
+    verdict = str(getattr(assessment, "verdict", "manual") or "manual")
+    passed = bool(getattr(assessment, "passed", False))
+    manual = bool(getattr(assessment, "needs_manual_review", False))
+    note = "来源=OCR(引擎=RapidOCR+Windows；双引擎一致={0}；框数={1}；最低 score={2})".format(
+        "是" if getattr(assessment, "agree", False) else "否",
+        getattr(assessment, "n_boxes", 0) or 0,
+        getattr(assessment, "min_score", None),
+    )
+    proposal = propose(text, rules) if words else None
+    if proposal is None or not proposal.report_type:
+        notes = [note, "待看图：OCR 无关键词命中，请看图核对"]
+        return Proposal("", "", "none", (), tuple(notes), OCR_RULE_KEY)
+    notes = [note]
+    notes.extend(proposal.notes or ())
+    confidence = proposal.confidence
+    if manual or not passed:
+        notes.append("待看图：OCR 未通过双证门槛（{0}），请看图核对命中词".format(verdict))
+        confidence = "low"
+    explanation = proposal.explanation
+    if len(explanation) > MAX_EXPLANATION_LENGTH:
+        explanation = explanation[: MAX_EXPLANATION_LENGTH - 1] + "…"
+    if proposal.matched:
+        notes.insert(1, "命中=" + "、".join(proposal.matched))
+    return Proposal(
+        proposal.report_type,
+        explanation,
+        confidence,
+        proposal.matched,
+        tuple(notes),
+        OCR_RULE_KEY,
+    )
+
+
 def _best(scores, repost_of):
     """Turn the highest scoring match into a proposal."""
     scores.sort(key=lambda item: (-item[0], item[1].key))

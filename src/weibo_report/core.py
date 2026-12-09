@@ -11,6 +11,10 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .evidence_fetch import default_fetch, download_evidence_image
+from .ocr import assess_ocr, run_ocr
+from .planner import propose_ocr
+
 
 @dataclass(frozen=True)
 class CanonicalTarget:
@@ -1192,19 +1196,72 @@ class ReportService:
         collector,
         planner_propose=None,
         days: int = 90,
+        ocr_runner=None,  # callable -> result dict; None means the real 3.14 subprocess
+        evidence_fetch=None,  # callable(url)->bytes; None means the urllib download
     ) -> list[Task]:
         """Collect one account's posts inside the window and queue them for review."""
         posts = await collector.collect(account, days=days)
         tasks = []
         for post in posts:
             proposal = None
-            if planner_propose is not None:
+            evidence = post.url
+            ocr_notes = None
+            ocr_matched = False
+            # Image posts: fetch the first picture and let the dual-engine OCR
+            # judge the words inside it. Any failure (download refused, OCR
+            # missing, no keyword hit) only marks the task manual-review; it
+            # never aborts the rest of the account. Text posts keep the
+            # original proposal path untouched.
+            if getattr(post, "pics", ()):
+                try:
+                    rel_path = download_evidence_image(
+                        evidence_fetch if evidence_fetch is not None else default_fetch,
+                        post.pics[0],
+                        self.artifact_dir,
+                        post.status_id,
+                        allowed_suffixes=self.store.image_suffixes,
+                    )
+                    target = self.artifact_dir / rel_path
+                    # Keep the evidence as an absolute path inside the artifact
+                    # dir so confirmation and the upload see the same file.
+                    if target.is_file() and target.resolve().is_relative_to(
+                        self.artifact_dir.resolve()
+                    ):
+                        evidence = str(target)
+                    if ocr_runner is not None:
+                        result = await asyncio.to_thread(
+                            run_ocr, target, runner=ocr_runner
+                        )
+                    else:
+                        result = await asyncio.to_thread(run_ocr, target)
+                    rules = getattr(planner_propose, "rules", None)
+                    proposal = propose_ocr(assess_ocr(result), rules)
+                    if not proposal.report_type:
+                        ocr_notes = proposal.notes
+                        proposal = None
+                    else:
+                        ocr_matched = True
+                except Exception as error:
+                    ocr_notes = ("待看图：{0}".format(error),)
+            if proposal is None and planner_propose is not None:
                 proposal = planner_propose(post.text, repost_of=post.repost_of)
                 # A model-backed drafter does network IO, so it hands back an
                 # awaitable instead of blocking the event loop for the whole
                 # account; the keyword scorer still returns a plain Proposal.
                 if inspect.isawaitable(proposal):
                     proposal = await proposal
+                if ocr_notes:
+                    notes = tuple(getattr(proposal, "notes", ()) or ()) + tuple(ocr_notes)
+                    proposal = type(proposal)(
+                        proposal.report_type,
+                        proposal.explanation,
+                        "low"
+                        if (proposal.report_type or proposal.confidence == "none")
+                        else proposal.confidence,
+                        proposal.matched,
+                        notes,
+                        proposal.rule_key,
+                    )
             task = self.store.import_collected(
                 post.url,
                 report_type=proposal.report_type if proposal else "",
@@ -1212,7 +1269,10 @@ class ReportService:
                 # The complaint is about this post, so its own URL is the
                 # reference source; reasons that need an image file still have
                 # to be replaced by the operator before confirmation.
-                evidence=post.url,
+                # A fetched picture becomes the evidence only when the OCR
+                # proposal actually matched; a link-type reason never
+                # receives a file by mistake, and a miss keeps the post URL.
+                evidence=evidence if ocr_matched else post.url,
                 source_uid=getattr(post, "author_uid", None) or None,
                 published_at=post.published_at,
                 source_text=post.text,

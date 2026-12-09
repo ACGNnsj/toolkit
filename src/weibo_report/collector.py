@@ -43,6 +43,7 @@ DEFAULT_DAYS = 90
 EXTRACT_JS = """() => Array.from(document.querySelectorAll('article')).map(card => ({
   times: Array.from(card.querySelectorAll('a[title]')).map(node => node.getAttribute('title') || ''),
   links: Array.from(card.querySelectorAll('a[href]')).map(node => node.getAttribute('href') || ''),
+  pics: Array.from(card.querySelectorAll('img')).map(node => node.currentSrc || node.src || ''),
   text: card.innerText || ''
 }))"""
 
@@ -55,6 +56,7 @@ class CollectedPost:
     text: str
     repost_of: str | None
     author_uid: str = ""
+    pics: tuple = ()
 
 
 def resolve_uid(account: str) -> str:
@@ -181,6 +183,14 @@ def parse_cards(cards, uid: str) -> list[CollectedPost]:
         if own_url in seen:
             continue
         seen.add(own_url)
+        # Only the first distinct image survives: a 9-grid post carries the
+        # same src repeated per cell, and OCR later only ever looks at the
+        # one image we download anyway.
+        pics = []
+        for raw in card.get("pics", []) or []:
+            url = _absolute(str(raw or "").strip())
+            if url and url.startswith("https://") and url not in pics:
+                pics.append(url)
         posts.append(
             CollectedPost(
                 url=own_url,
@@ -189,6 +199,7 @@ def parse_cards(cards, uid: str) -> list[CollectedPost]:
                 text=" ".join(str(card.get("text") or "").split()),
                 repost_of=repost_of,
                 author_uid=uid,
+                pics=tuple(pics[:1]),
             )
         )
     return posts

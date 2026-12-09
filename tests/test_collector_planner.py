@@ -488,3 +488,24 @@ class TempDirHealingTest(unittest.TestCase):
                         os.environ.pop(name, None)
                     else:
                         os.environ[name] = value
+
+
+class CardImagesTest(unittest.TestCase):
+    def card(self, pics):
+        return {
+            "times": ["2026-12-07 17:23"],
+            "links": ["//weibo.com/u/5890077522", "https://weibo.com/5890077522/RuR8hmRNM"],
+            "text": "赢麻了  @环球时报",
+            "pics": pics,
+        }
+
+    def test_carries_the_first_original_image_url_per_post(self):
+        post = parse_cards(
+            [self.card(["https://wx1.sinaimg.cn/large/abc.jpg", "https://wx1.sinaimg.cn/large/abc.jpg"])],
+            "5890077522",
+        )[0]
+        self.assertEqual(post.pics, ("https://wx1.sinaimg.cn/large/abc.jpg",))
+
+    def test_a_card_without_pics_still_parses(self):
+        post = parse_cards([self.card([])], "5890077522")[0]
+        self.assertEqual(post.pics, ())

@@ -350,5 +350,45 @@ class BrowserFlowTest(unittest.TestCase):
         )
 
 
+
+    def test_manual_review_picture_entry_and_batch_exclusion(self):
+        self.start_app()
+        evidence_dir = self.root / 'artifacts' / 'evidence'
+        evidence_dir.mkdir(parents=True, exist_ok=True)
+        picture = evidence_dir / 'collected-BrowserOcr1-1.jpg'
+        picture.write_bytes(bytes([255, 216, 255, 224]) + b'x' * 20)
+        manual = self.store.import_collected(
+            'https://weibo.com/123/BrowserOcr1',
+            report_type='诈骗信息/兼职诈骗',
+            explanation='看图核对',
+            evidence=str(picture),
+            source_text='图片正文',
+            proposal_confidence='low',
+            proposal_notes='待看图：OCR 未通过双证门槛，请看图核对命中词',
+        )
+        normal = self.store.import_collected(
+            'https://weibo.com/123/Nrm123',
+            report_type='诈骗信息/兼职诈骗',
+            explanation='文本命中',
+            evidence='https://weibo.com/123/Nrm123',
+            source_text='文本',
+            proposal_confidence='high',
+            proposal_notes='规则=cheap-job-scam；命中=刷单',
+        )
+        self.page.goto(self.base_url)
+        link = self.page.locator(f'#collected-image-{manual.id}')
+        expect(link).to_be_visible(timeout=15000)
+        self.assertEqual(link.get_attribute('href'), f'/api/collected-image/{manual.id}')
+        self.assertEqual(self.page.locator(f'#collected-image-{normal.id}').count(), 0)
+        accept = self.page.locator(f'#evidence-file-{manual.id}').get_attribute('accept')
+        self.assertIn('image/jpeg', accept)
+        # Fixture mode serves the wider IMAGE_SUFFIXES gate; the picker follows it.
+        self.assertIn('image/webp', accept)
+        self.page.locator('#confirm-all-button').click()
+        expect(self.page.locator(f'#state-{normal.id}')).to_have_text('confirmed', timeout=15000)
+        expect(self.page.locator(f'#state-{manual.id}')).to_have_text('pending_review', timeout=15000)
+        expect(self.page.locator('#queue-status')).to_contain_text('待看图', timeout=15000)
+
+
 if __name__ == "__main__":
     unittest.main()

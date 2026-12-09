@@ -417,6 +417,9 @@ def create_app(service=None, owner=None, collector=None):
             "daily_limit": service.daily_limit,
             "mode": "real" if real_mode else "fixture",
             "real_submission_enabled": bool(getattr(submitter, "real_submission_enabled", False)),
+            # The file picker follows the active gate so a webp picked in
+            # real mode fails at upload instead of reading as ready.
+            "image_suffixes": sorted(service.image_suffixes),
         }
 
     @app.exception_handler(DomainError)
@@ -596,6 +599,11 @@ def create_app(service=None, owner=None, collector=None):
                 # along with a batch.
                 skipped.append({"task_id": task_id, "reason": "default_proposal"})
                 continue
+            if "待看图" in (task.proposal_notes or ""):
+                # OCR evidence the machine could not certify: the operator
+                # has to look at the picture before this can ride a batch.
+                skipped.append({"task_id": task_id, "reason": "needs_manual_review"})
+                continue
             confirmed.append(
                 asdict(
                     service.confirm(
@@ -693,6 +701,25 @@ def create_app(service=None, owner=None, collector=None):
             approved=body.get("approved") is True,
         )
         return asdict(task)
+
+    @app.get("/api/collected-image/{task_id}")
+    async def collected_image(task_id: int):
+        """Serve the fetched picture an image post was judged on, read-only.
+
+        This is the manual-review picture behind the OCR notes; it is never
+        the submission receipt, which keeps its own endpoint below.
+        """
+        task = service.store.get_task(task_id)
+        evidence = str(task.evidence or "").strip()
+        if not evidence:
+            raise HTTPException(status_code=404, detail="evidence not found")
+        path = Path(evidence)
+        if not path.is_absolute():
+            path = service.artifact_dir / path
+        resolved = path.resolve()
+        if not resolved.is_relative_to(service.artifact_dir.resolve()) or not resolved.is_file():
+            raise HTTPException(status_code=404, detail="evidence not found")
+        return FileResponse(resolved)
 
     @app.get("/api/evidence/{task_id}")
     async def evidence(task_id: int):
