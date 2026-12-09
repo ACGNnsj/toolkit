@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -275,6 +276,33 @@ class BrowserFlowTest(unittest.TestCase):
         expect(self.page.locator(f"#material-status-{task_id}")).to_have_text("已保存")
         self.page.locator(f"#confirm-{task_id}").click()
         expect(self.page.locator(f"#state-{task_id}")).to_have_text("confirmed", timeout=15000)
+
+    def test_redraft_fallback_filter_only_picks_the_fallen_back_tasks(self):
+        with mock.patch.dict(os.environ, {
+            "WEIBO_REPORT_DATA_DIR": str(self.root / "data"),
+            "WEIBO_LLM_DISABLE": "1",
+        }):
+            self.start_app()
+
+        for mid, notes in (
+            ("FbA123", "模型拟定失败（http 429），已回退关键词规则"),
+            ("NoB123", "模型判断该条不属于可投诉类型，请人工核对"),
+            ("FbC123", "已回退关键词规则"),
+        ):
+            self.store.import_collected(
+                "https://weibo.com/123/" + mid,
+                source_text="随便一段正文，用于重新拟定",
+                proposal_confidence="none",
+                proposal_notes=notes,
+            )
+
+        self.page.on("dialog", lambda dialog: dialog.accept())
+        self.page.goto(self.base_url)
+        self.page.locator("#redraft-fallback-only").check()
+        self.page.locator("#redraft-button").click()
+        expect(self.page.locator("#redraft-status")).to_contain_text(
+            "重拟 2 条", timeout=15000
+        )
 
 
 if __name__ == "__main__":

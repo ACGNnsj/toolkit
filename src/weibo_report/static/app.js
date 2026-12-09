@@ -158,8 +158,14 @@ $('#confirm-all-button').addEventListener('click', () => action(async () => {
 $('#redraft-button').addEventListener('click', () => action(async () => {
   // Only the posts no rule matched: those are the ones a model can add
   // anything to, and the ones a human has not looked at yet.
-  const targets = current.tasks.filter((task) => task.state === 'pending_review'
+  let targets = current.tasks.filter((task) => task.state === 'pending_review'
     && (!task.report_type || task.proposal_confidence === 'default'));
+  // A throttled call that fell back to keywords and then matched nothing is
+  // worth one more try; the ones the model already judged 'nothing to report'
+  // are not -- re-running them just burns quota.
+  if ($('#redraft-fallback-only').checked) {
+    targets = targets.filter((task) => (task.proposal_notes || '').includes('已回退关键词'));
+  }
   if (!targets.length) {
     $('#redraft-status').textContent = '没有需要重拟的待审条目';
     return;
