@@ -33,6 +33,22 @@
       <button id="confirm-all-button" type="button">确认全部待审任务</button>
       <button id="redraft-button" type="button">用模型重拟没命中的待审项</button>
       <label><input id="redraft-fallback-only" type="checkbox"> 只补被限流回退的条目</label>
+      <label>筛选
+        <select id="state-filter">
+          <option value="">全部</option>
+          <option value="pending_review">待审</option>
+          <option value="confirmed">已确认</option>
+          <option value="dismissed">不举报</option>
+          <option value="submitted">已提交</option>
+          <option value="failed">失败</option>
+          <option value="unknown">结果不明</option>
+        </select>
+      </label>
+      <label><input id="empty-type-only" type="checkbox"> 只看空类型</label>
+      <label><input id="hide-terminal" type="checkbox"> 折叠已终态</label>
+      <label>批量不举报理由 <input id="dismiss-batch-reason" type="text" placeholder="如：仅转发媒体新闻，无可投诉内容"></label>
+      <button id="dismiss-batch-button" type="button">批量标记不举报（当前筛选）</button>
+      <span id="filter-status" role="status"></span>
       <span id="redraft-status" role="status"></span>
       <button id="run-button" type="button">批量提交已确认</button>
       <span id="queue-status" role="status"></span>

@@ -176,6 +176,37 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(result["state"], "pending_review")
         self.assertIsNone(result["dismiss_reason"])
 
+    def test_dismiss_batch_uses_one_reason_and_skips_what_is_not_pending(self):
+        self.start_app()
+        first = self.import_one("AbC111")
+        second = self.import_one("AbC222")
+        # An empty reason is the operator forgetting to say why, and the
+        # batch must not turn that into sixty silent call-offs.
+        status, refused = self.post(
+            "/api/dismiss-batch",
+            {"task_ids": [first["id"], second["id"]], "note": "   "},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(refused["dismissed"], [])
+        self.assertEqual(len(refused["skipped"]), 2)
+        status, result = self.post(
+            "/api/dismiss-batch",
+            {"task_ids": [first["id"], second["id"], 999999], "note": "只是转发媒体新闻"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual([entry["id"] for entry in result["dismissed"]], [first["id"], second["id"]])
+        self.assertEqual(result["dismissed"][0]["dismiss_reason"], "只是转发媒体新闻")
+        self.assertEqual(
+            result["skipped"], [{"task_id": 999999, "reason": "task not found: 999999"}]
+        )
+        status, result = self.post(
+            "/api/dismiss-batch",
+            {"task_ids": [first["id"]], "note": "重复标记"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(result["dismissed"], [])
+        self.assertEqual(len(result["skipped"]), 1)
+
     def test_csv_import_honors_url_header_and_deduplicates(self):
         self.start_app()
         status, result = self.post("/api/import", {

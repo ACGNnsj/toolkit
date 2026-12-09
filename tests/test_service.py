@@ -378,6 +378,20 @@ class ImageEvidenceGateTest(unittest.TestCase):
         task = self.queued("色情低俗/低俗信息", str(other))
         self.assertEqual(self.service.material_problem(task), "image_evidence_required")
 
+    def test_a_webp_is_refused_once_the_real_form_is_the_target(self):
+        from weibo_report.core import REAL_IMAGE_SUFFIXES
+
+        self.service.image_evidence_types = frozenset({"色情低俗/低俗信息"})
+        self.service.image_suffixes = REAL_IMAGE_SUFFIXES
+        image = self.root / "shot.webp"
+        image.write_bytes(b"local fixture image")
+        task = self.queued("色情低俗/低俗信息", str(image))
+        # The local loop accepts webp; the real form does not, and a material
+        # that only fails at the upload would be marked ready and then fail.
+        self.assertEqual(self.service.material_problem(task), "image_evidence_required")
+        self.service.image_suffixes = {".png", ".jpg", ".jpeg", ".webp"}
+        self.assertIsNone(self.service.material_problem(task))
+
     def test_a_missing_image_path_is_not_evidence(self):
         self.service.image_evidence_types = frozenset({"色情低俗/低俗信息"})
         task = self.queued("色情低俗/低俗信息", str(self.root / "gone.png"))

@@ -415,3 +415,76 @@ class ScrollStopTest(unittest.IsolatedAsyncioTestCase):
         posts = await collector.collect("5890077522", now=now, max_scrolls=20)
         self.assertEqual(posts, [])
         self.assertEqual(collector.coverage_note, "")
+
+
+class MisHitRegressionTest(unittest.TestCase):
+    """Posts that were wrongly drafted once must stay undrafted.
+
+    Every case here is a real post from the queue, so a rule change that
+    re-breaks one of them fails here instead of in the operator's face.
+    """
+
+    REPOST = "https://weibo.com/1893892941/RtDCb61jV"
+
+    def card(self, own, forwarded):
+        return (
+            "某账号 11-29 18:07 来自 微博极速版 " + own + " " + forwarded
+        )
+
+    def test_a_graphics_card_carried_by_hand_is_not_doxxing(self):
+        # Task 74: 人肉背显卡 means carrying hardware by hand.
+        text = self.card(
+            "赢麻了",
+            "@央视新闻 #游戏显卡溢价70%#【#老外来中国人肉背显卡#】据央视报道。",
+        )
+        self.assertEqual(propose(text, repost_of=self.REPOST).report_type, "")
+
+    def test_a_headline_tag_is_not_the_account_own_words(self):
+        # Task 19: 内幕曝光 lived in the forwarded media topic tag.
+        text = self.card(
+            "赢麻了",
+            "@北京日报 【#伊朗用星链打美军内幕曝光#】据新华社报道。",
+        )
+        self.assertEqual(propose(text, repost_of=self.REPOST).report_type, "")
+
+    def test_a_forwarded_statement_is_not_the_account_own_words(self):
+        # Task 29: 网传 came from the forwarded statement body.
+        text = self.card(
+            "唉，资本",
+            "@三只松鼠 网传公司要裁员，特此声明。",
+        )
+        self.assertEqual(propose(text, repost_of=self.REPOST).report_type, "")
+
+    def test_the_account_own_words_still_match(self):
+        # A keyword the rules do know, placed in the account's own words:
+        # narrowing to own_text must not silence a real hit.
+        text = self.card(
+            "你这傻逼滚出去",
+            "@央视新闻 【#话题#】据新华社报道。",
+        )
+        self.assertEqual(propose(text, repost_of=self.REPOST).report_type, "人身攻击/侮辱谩骂")
+
+
+class TempDirHealingTest(unittest.TestCase):
+    """Playwright needs a writable temp dir before it can start."""
+
+    def test_the_temp_dir_is_created_and_exported(self):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        from weibo_report.browser import ensure_temp_dir
+
+        saved = {name: os.environ.get(name) for name in ("TMPDIR", "TMP", "TEMP")}
+        with tempfile.TemporaryDirectory() as root:
+            try:
+                folder = ensure_temp_dir(Path(root))
+                self.assertTrue(folder.is_dir())
+                for name in ("TMPDIR", "TMP", "TEMP"):
+                    self.assertEqual(os.environ[name], str(folder))
+            finally:
+                for name, value in saved.items():
+                    if value is None:
+                        os.environ.pop(name, None)
+                    else:
+                        os.environ[name] = value

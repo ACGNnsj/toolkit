@@ -84,6 +84,10 @@ class RepeatUnlockError(DomainError):
 # Report types marked image_evidence upload this file as a picture, so the
 # evidence has to be a file the form can accept.
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp"}
+# The real complaint form only documents GIF/JPG/PNG, so a webp that passes
+# the local check would still fail at the upload. Fixture mode keeps webp so
+# the local loop stays cheap.
+REAL_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg"}
 # The one gate every confirm path runs, and the message each problem gets.
 MATERIAL_MESSAGES = {
     "material_incomplete": "report_type, explanation and evidence are required",
@@ -91,7 +95,9 @@ MATERIAL_MESSAGES = {
 }
 
 
-def material_problem(task, image_evidence_types=frozenset()) -> str | None:
+def material_problem(
+    task, image_evidence_types=frozenset(), image_suffixes=IMAGE_SUFFIXES
+) -> str | None:
     """Name what still blocks confirmation, or None when it is ready."""
     if not all([task.report_type, task.explanation, task.evidence]):
         return "material_incomplete"
@@ -100,7 +106,7 @@ def material_problem(task, image_evidence_types=frozenset()) -> str | None:
         path = Path(evidence)
         # The form uploads this file as a picture, so any existing file is
         # not enough: a wrong type would only fail later at the upload.
-        if not evidence or not path.is_file() or path.suffix.lower() not in IMAGE_SUFFIXES:
+        if not evidence or not path.is_file() or path.suffix.lower() not in image_suffixes:
             return "image_evidence_required"
     return None
 
@@ -294,6 +300,7 @@ class SQLiteStore:
         # Report types whose real form only accepts an uploaded image. Kept
         # on the store so every confirm path is gated, not just HTTP.
         self.image_evidence_types = frozenset()
+        self.image_suffixes = IMAGE_SUFFIXES
         self.migrate()
 
     @contextmanager
@@ -669,7 +676,9 @@ class SQLiteStore:
         if (task.state, new_state) == ("pending_review", "confirmed"):
             if not task.stable_id:
                 raise MaterialError("a reliable stable_id is required")
-            problem = material_problem(task, self.image_evidence_types)
+            problem = material_problem(
+                task, self.image_evidence_types, self.image_suffixes
+            )
             if problem:
                 raise MaterialError(MATERIAL_MESSAGES[problem])
             if expected_material_hash != task.material_hash:
@@ -1103,9 +1112,19 @@ class ReportService:
     def image_evidence_types(self, types):
         self.store.image_evidence_types = frozenset(types)
 
+    @property
+    def image_suffixes(self):
+        return self.store.image_suffixes
+
+    @image_suffixes.setter
+    def image_suffixes(self, suffixes):
+        self.store.image_suffixes = frozenset(suffixes)
+
     def material_problem(self, task: Task) -> str | None:
         """Name what still blocks confirmation, or None when it is ready."""
-        return material_problem(task, self.store.image_evidence_types)
+        return material_problem(
+            task, self.store.image_evidence_types, self.store.image_suffixes
+        )
 
     def _local_day_bounds(self, moment: datetime) -> tuple[str, str]:
         local = moment.astimezone(self.local_timezone)

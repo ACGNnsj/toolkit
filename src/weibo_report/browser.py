@@ -10,6 +10,24 @@ import os
 from pathlib import Path
 
 
+def ensure_temp_dir(base: Path) -> Path:
+    """Point TMP/TEMP at a writable folder before Playwright needs one.
+
+    Playwright makes its artifact directory under the system temp; a locked
+    down machine refuses mkdtemp there, and the launch then fails with EPERM
+    before any click happens. A folder inside the data directory is always
+    writable by the same user the app runs as.
+    """
+    folder = Path(base) / "tmp"
+    folder.mkdir(parents=True, exist_ok=True)
+    # Only the environment is touched: Playwright's driver is a child
+    # process and reads TMPDIR/TMP/TEMP, while rewriting tempfile.tempdir
+    # here would silently move every later mkdtemp in this process too.
+    for name in ("TMPDIR", "TMP", "TEMP"):
+        os.environ[name] = str(folder)
+    return folder
+
+
 def resolve_executable(configured: str | None = None) -> str | None:
     """Return the chrome.exe to launch, or None to let Playwright decide."""
     if configured:

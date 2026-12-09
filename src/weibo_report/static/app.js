@@ -80,9 +80,31 @@ function taskHtml(task) {
     '</article>';
 }
 
+const TERMINAL_STATES = ['submitted', 'failed', 'unknown', 'dismissed'];
+
+function visibleTasks() {
+  const state = $('#state-filter').value;
+  const emptyTypeOnly = $('#empty-type-only').checked;
+  const hideTerminal = $('#hide-terminal').checked;
+  return current.tasks.filter((task) => {
+    // An explicit state pick wins over folding: asking for "不举报" while
+    // terminal rows are folded must still show them.
+    if (state) {
+      if (task.state !== state) return false;
+    } else if (hideTerminal && TERMINAL_STATES.includes(task.state)) {
+      // Folding is what keeps a 79-row queue readable.
+      return false;
+    }
+    if (emptyTypeOnly && task.report_type) return false;
+    return true;
+  });
+}
+
 async function refresh() {
   current = await api('/api/state');
-  $('#tasks').innerHTML = current.tasks.map(taskHtml).join('') || '<p>暂无任务</p>';
+  const shown = visibleTasks();
+  $('#tasks').innerHTML = shown.map(taskHtml).join('') ||
+    '<p>暂无任务' + (current.tasks.length ? '（已按筛选隐藏 ' + current.tasks.length + ' 条）' : '') + '</p>';
   $('#paused').textContent = current.paused ? '是' : '否';
   $('#interval').textContent = current.interval_seconds;
   $('#daily-limit').textContent = current.daily_limit;
@@ -209,6 +231,27 @@ $('#run-button').addEventListener('click', () => action(async () => {
   } finally {
     button.disabled = false;
   }
+}));
+
+for (const selector of ['#state-filter', '#empty-type-only', '#hide-terminal']) {
+  $(selector).addEventListener('change', () => { refresh().catch((error) => { $('#error').textContent = error.message; }); });
+}
+
+$('#dismiss-batch-button').addEventListener('click', () => action(async () => {
+  const targets = visibleTasks().filter((task) => task.state === 'pending_review');
+  const note = $('#dismiss-batch-reason').value.trim();
+  if (!targets.length) {
+    $('#filter-status').textContent = '当前筛选里没有待审任务';
+    return;
+  }
+  if (!note) {
+    $('#filter-status').textContent = '批量不举报必须填写理由';
+    return;
+  }
+  if (!confirm('把当前筛选里的 ' + targets.length + ' 条标记为不举报？理由：' + note)) return;
+  const result = await api('/api/dismiss-batch', { task_ids: targets.map((task) => task.id), note });
+  $('#filter-status').textContent =
+    '已标记 ' + result.dismissed.length + ' 条，跳过 ' + result.skipped.length + ' 条';
 }));
 
 $('#pause-toggle').addEventListener('click', () => action(async () => {

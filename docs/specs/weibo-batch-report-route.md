@@ -312,6 +312,17 @@ failed 分为两种：点击前失败（本地环境问题，如浏览器可执�
 - 35 提交结果：attempt 24 outcome=submitted，started 13:30:26Z → clicked 13:30:28Z → finished 13:30:28Z，回执 https://service.account.weibo.com/success?type=1&from=19999&cat=6，证据截图 task-35-submitted.png。清洗后队列：submitted 18、dismissed 60、failed 1、pending_review 0，队列已暂停。
 - 结论与边界：dismissed 是操作者的本地决定而非平台结果，可随时恢复待审；70 号图片内容未取证，只凭文本判定不举报，取证后应恢复复核。平台是否受理仍不可观测。
 
+### 10.8 按 #21 拍板落地的四项优化（2026-12-09）
+
+优化地图 #16 的 #21 拍板只收四项，其余后置；被它阻塞的三张决策票（#17/#18/#20）随之按拍板结论关闭，不再单独出原型或调研。
+
+- 启动环境自愈（对应 #20 的入选部分）：`browser.ensure_temp_dir(base)` 在 data 目录下建 tmp 并导出 TMPDIR/TMP/TEMP，`create_app` 起服务时调用一次。刻意不改 `tempfile.tempdir`——那会把同进程后续所有 mkdtemp 一起搬走，而真正需要它的是 Playwright 派生的浏览器子进程，子进程只认环境变量。此前 74 号两次白跑（pre_submit_error 且 clicked_at=null）就是受限环境下 mkdtemp EPERM。
+- 证据图片口径对齐（对应 #17 的入选部分，只做格式不做到取证）：平台公开的图片名单是 GIF/JPG/PNG，webp 不在其中。`core.REAL_IMAGE_SUFFIXES = {".png",".jpg",".jpeg"}`，真实模式由 `create_app` 注入 `service.image_suffixes`，fixture 仍用含 webp 的 `IMAGE_SUFFIXES`；`/api/evidence-file` 与材料校验都读同一份，错误文案按当前模式拼。10MB 上限保留并标注为本地保守值——平台只说单张 <20M，表单附件限制未公开。
+- 误命中样本回归集（#22 的第 2 项敞口）：`MisHitRegressionTest` 把三次真实误判钉成用例——「人肉背显卡」不算开盒、「内幕曝光」在话题标签里、「网传」在被转发正文里，另加一条「自有文字里的辱骂仍命中」防止修过头。配套把 `planner.own_text` 的边界写进用例。
+- 任务列表筛选与批量不举报（#18 不做独立原型，直接实现最小版）：三个筛选（状态/只看空类型/折叠已终态）在前端过滤 `current.tasks`，显式选状态优先于折叠；`POST /api/dismiss-batch` 对一串 task_id 用同一理由逐条 dismiss，单条失败进 skipped 不中断。批量只动当前筛选里的 pending_review 行，理由必填，仍带确认框。
+- 后置项与理由：模型限流排队（#22 第 5 项，实测第 6 次即 429，但真实重拟已能靠「只补被限流回退」分批完成，先不做队列）；打包分发（P5 单列）；图片 OCR 取证（#17 只做格式对齐）；多账号与归档导出（地图迷雾区，未到决策点）。
+- 验证：241 项测试通过（Chromium 149.0.7827.55），新增 8 项覆盖上述四项；`node --check` 通过。
+
 ## 11. 实施拆分与验收
 
 | 阶段 | 交付 | 验收 |

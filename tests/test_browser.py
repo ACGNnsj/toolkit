@@ -162,6 +162,34 @@ class BrowserFlowTest(unittest.TestCase):
         self.page.locator(f"#reopen-dismissed-{task_id}").click()
         expect(self.page.locator(f"#state-{task_id}")).to_have_text("pending_review")
 
+    def test_state_filter_and_batch_dismiss_work_on_the_visible_rows(self):
+        self.start_app()
+        # The batch asks for confirmation before touching a whole page of
+        # tasks; Playwright dismisses dialogs by default, which would make
+        # this test pass over a handler that never ran.
+        self.page.on("dialog", lambda dialog: dialog.accept())
+        self.page.goto(self.base_url)
+        self.page.locator("#url-input").fill(
+            "https://weibo.com/123/AbC111?fixture=success\n"
+            "https://weibo.com/123/AbC222?fixture=success"
+        )
+        self.page.locator("#import-button").click()
+        self.page.locator(".task-card").first.wait_for()
+        # Hide terminal rows: a queue that keeps every finished task on screen
+        # stops being readable long before it stops growing.
+        self.page.locator("#hide-terminal").check()
+        self.page.locator("#state-filter").select_option("pending_review")
+        expect(self.page.locator(".task-card")).to_have_count(2)
+        self.page.locator("#dismiss-batch-reason").fill("只是转发媒体新闻，无可投诉内容")
+        self.page.locator("#dismiss-batch-button").click()
+        expect(self.page.locator("#filter-status")).to_have_text(
+            "已标记 2 条，跳过 0 条", timeout=15000
+        )
+        # Both left pending_review, so the pending filter now shows nothing.
+        expect(self.page.locator(".task-card")).to_have_count(0)
+        self.page.locator("#state-filter").select_option("dismissed")
+        expect(self.page.locator(".task-card")).to_have_count(2)
+
     def test_no_receipt_ui_closure_does_not_resubmit(self):
         self.start_app()
         task_id = self.run_flow("no-receipt")

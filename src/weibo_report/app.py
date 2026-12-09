@@ -20,6 +20,7 @@ from playwright.async_api import (
 
 from .core import (
     IMAGE_SUFFIXES,
+    REAL_IMAGE_SUFFIXES,
     DomainError,
     PreSubmitError,
     ReportService,
@@ -27,7 +28,7 @@ from .core import (
     SubmissionResult,
     redact_sensitive,
 )
-from .browser import resolve_executable
+from .browser import ensure_temp_dir, resolve_executable
 from .collector import WeiboCollector, resolve_uid
 from .llm import load_config as load_llm_config
 from .planner import build_planner, image_evidence_types, load_rules
@@ -251,6 +252,9 @@ def create_app(service=None, owner=None, collector=None):
         # Resolve the browser once: Playwright's own default build can be absent
         # after a dependency bump while an older one still works.
         executable = resolve_executable(os.environ.get("WEIBO_CHROMIUM_EXECUTABLE"))
+        # A locked-down temp directory fails the launch before any click, so
+        # point it at a folder this user can always write to.
+        ensure_temp_dir(data_dir)
         if os.environ.get("WEIBO_MODE") == "real":
             owner = WeiboAdapter(
                 base_url=os.environ.get("WEIBO_REPORT_BASE", REAL_REPORT_BASE),
@@ -290,6 +294,10 @@ def create_app(service=None, owner=None, collector=None):
         service.image_evidence_types = image_evidence_types(load_rules(rules_path))
     except (KeyError, TypeError, ValueError):
         service.image_evidence_types = frozenset()
+    # The real form documents GIF/JPG/PNG only, so a webp is refused before
+    # confirmation instead of failing at the upload with material "ready".
+    if real_mode:
+        service.image_suffixes = REAL_IMAGE_SUFFIXES
 
     @asynccontextmanager
     async def lifespan(_):
@@ -444,8 +452,9 @@ def create_app(service=None, owner=None, collector=None):
         their evidence can point at a real picture.
         """
         suffix = Path(str(name)).suffix.lower()
-        if suffix not in IMAGE_SUFFIXES:
-            raise DomainError("证据图片只接受 png/jpg/jpeg/webp")
+        if suffix not in service.image_suffixes:
+            allowed = "/".join(sorted(s.lstrip(".") for s in service.image_suffixes))
+            raise DomainError("证据图片只接受 " + allowed)
         payload = await request.body()
         if not payload:
             raise DomainError("证据图片为空")
@@ -552,6 +561,25 @@ def create_app(service=None, owner=None, collector=None):
         return asdict(
             service.dismiss(required_task_id(body), note=str(body.get("note", "")))
         )
+
+    @app.post("/api/dismiss-batch")
+    async def dismiss_batch(body=Body(...)):
+        """Call off several reviewed tasks at once with one shared reason."""
+        body = required_object(body)
+        raw_ids = body.get("task_ids")
+        if not isinstance(raw_ids, list) or not raw_ids:
+            raise DomainError("task_ids must be a non-empty list")
+        if any(type(value) is not int or value <= 0 for value in raw_ids):
+            raise DomainError("task_ids must contain positive integers")
+        note = str(body.get("note", ""))
+        dismissed = []
+        skipped = []
+        for task_id in raw_ids:
+            try:
+                dismissed.append(asdict(service.dismiss(task_id, note=note)))
+            except DomainError as error:
+                skipped.append({"task_id": task_id, "reason": str(error)})
+        return {"dismissed": dismissed, "skipped": skipped}
 
     @app.post("/api/reopen-dismissed")
     async def reopen_dismissed(body=Body(...)):
