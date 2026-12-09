@@ -397,5 +397,87 @@ class ImageEvidenceGateTest(unittest.TestCase):
         self.assertEqual(self.service.material_problem(task), "material_incomplete")
 
 
+class ReopenFailedTest(unittest.TestCase):
+    """A failure that never clicked is a local problem, not a platform one."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.clock = FakeClock()
+        self.store = SQLiteStore(
+            self.root / "report.sqlite3", clock=lambda: self.clock().isoformat()
+        )
+        self.store.set_paused(False)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def service(self, outcomes=()):
+        submitter = FakeSubmitter(outcomes)
+        service = ReportService(
+            self.store,
+            submitter,
+            artifact_dir=self.root / "artifacts",
+            clock=self.clock,
+            interval_seconds=0,
+        )
+        # Construction runs startup recovery, which pauses the queue on purpose.
+        self.store.set_paused(False)
+        return service, submitter
+
+    def confirmed(self, service, mid="RpA123"):
+        task = service.import_urls([f"https://weibo.com/123/{mid}"])[0]
+        service.update_material(
+            task.id,
+            report_type="不实信息",
+            explanation="固定 fixture 说明",
+            evidence="本地证据说明",
+        )
+        task = self.store.get_task(task.id)
+        service.confirm(task.id, expected_material_hash=task.material_hash)
+        return self.store.get_task(task.id)
+
+    def test_a_pre_click_failure_returns_to_review_and_needs_a_new_confirm(self):
+        service, _ = self.service([PreSubmitError("no form"), PreSubmitError("no form")])
+        task = self.confirmed(service)
+        failed = asyncio.run(service.execute_current(task.id))
+        self.assertEqual(failed.state, "failed")
+        self.assertEqual(failed.error_code, "pre_submit_error")
+
+        reopened = service.reopen_failed(task.id, "换浏览器后重试")
+        self.assertEqual(reopened.state, "pending_review")
+        self.assertIsNone(reopened.error_code)
+
+        events = [row["event_type"] for row in self.store.list_events(task.id)]
+        self.assertIn("reopened", events)
+        # Still a review task: the operator has to confirm the material again.
+        self.assertEqual(service.store.next_confirmed(), None)
+
+    def test_a_clicked_failure_stays_terminal(self):
+        service, _ = self.service()
+        task = self.confirmed(service)
+        self.store.transition(task.id, "confirmed", "submitting")
+        attempt = self.store.begin_attempt(task.id)
+        self.store.record_click(attempt, self.clock().isoformat())
+        self.store.finish_attempt(
+            attempt, SubmissionResult("failed", error_code="click_audit_error")
+        )
+        self.store.transition(
+            task.id, "submitting", "failed", error_code="click_audit_error"
+        )
+        with self.assertRaises(InvalidTransition) as caught:
+            service.reopen_failed(task.id, "手滑了")
+        self.assertIn("already clicked", str(caught.exception))
+
+    def test_reopen_needs_a_note_and_a_failed_task(self):
+        service, _ = self.service()
+        task = self.confirmed(service)
+        with self.assertRaises(InvalidTransition):
+            service.reopen_failed(task.id, "还没失败")
+        failed = asyncio.run(service.execute_current(task.id))
+        self.assertEqual(failed.state, "failed")
+        with self.assertRaises(MaterialError):
+            service.reopen_failed(task.id, "   ")
+
 if __name__ == "__main__":
     unittest.main()

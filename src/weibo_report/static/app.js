@@ -55,6 +55,8 @@ function taskHtml(task) {
     (terminal ?
       '<p>回执：<span id="receipt-' + id + '" class="receipt">' + escapeHtml(task.receipt_id || task.error_code || '无') + '</span></p>' +
       (task.evidence_image ? '<a class="evidence-link" id="evidence-link-' + id + '" href="/api/evidence/' + id + '" target="_blank" rel="noopener">查看证据截图</a>' : '<p class="warning">证据截图缺失</p>') : '') +
+    (task.state === 'failed' ?
+      '<button id="reopen-' + id + '" data-action="reopen" data-id="' + id + '" type="button">退回待审重试</button>' : '') +
     (task.state === 'unknown' ? (task.unknown_reviewed_at ?
       '<p id="unknown-reviewed-' + id + '">已人工核对</p>' :
       '<label>unknown 人工核对记录 <textarea id="unknown-note-' + id + '"></textarea></label>' +
@@ -239,6 +241,8 @@ $('#tasks').addEventListener('click', (event) => {
       await api('/api/execute', { task_id: id });
     } else if (button.dataset.action === 'execute') {
       await api('/api/execute', { task_id: id });
+    } else if (button.dataset.action === 'reopen') {
+      await api('/api/reopen', { task_id: id });
     } else if (button.dataset.action === 'review-unknown') {
       await api('/api/unknown/review', {
         task_id: id,

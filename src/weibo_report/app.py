@@ -27,6 +27,7 @@ from .core import (
     SubmissionResult,
     redact_sensitive,
 )
+from .browser import resolve_executable
 from .collector import WeiboCollector, resolve_uid
 from .llm import load_config as load_llm_config
 from .planner import build_planner, image_evidence_types, load_rules
@@ -247,27 +248,30 @@ def create_app(service=None, owner=None, collector=None):
     data_dir = Path(os.environ.get("WEIBO_REPORT_DATA_DIR", PROJECT_ROOT / "data"))
     rules_path = os.environ.get("WEIBO_RULES_PATH")
     if service is None:
+        # Resolve the browser once: Playwright's own default build can be absent
+        # after a dependency bump while an older one still works.
+        executable = resolve_executable(os.environ.get("WEIBO_CHROMIUM_EXECUTABLE"))
         if os.environ.get("WEIBO_MODE") == "real":
             owner = WeiboAdapter(
                 base_url=os.environ.get("WEIBO_REPORT_BASE", REAL_REPORT_BASE),
                 profile_dir=data_dir / "chromium-profile",
                 cookies_path=data_dir / "session" / "weibo-cookies.json",
                 headless=os.environ.get("WEIBO_HEADLESS") == "1",
-                executable_path=os.environ.get("WEIBO_CHROMIUM_EXECUTABLE"),
+                executable_path=executable,
                 submit_enabled=os.environ.get("WEIBO_REAL_SUBMIT") == "1",
             )
             collector = WeiboCollector(
                 profile_dir=data_dir / "collector-profile",
                 cookies_path=data_dir / "session" / "weibo-cookies.json",
                 headless=os.environ.get("WEIBO_HEADLESS") == "1",
-                executable_path=os.environ.get("WEIBO_CHROMIUM_EXECUTABLE"),
+                executable_path=executable,
             )
         else:
             owner = SessionOwner(
                 fixture_base_url=os.environ.get("WEIBO_FIXTURE_BASE_URL", "http://127.0.0.1:8000"),
                 profile_dir=data_dir / "chromium-profile",
                 headless=os.environ.get("WEIBO_HEADLESS") == "1",
-                executable_path=os.environ.get("WEIBO_CHROMIUM_EXECUTABLE"),
+                executable_path=executable,
             )
         service = ReportService(
             SQLiteStore(data_dir / "report.sqlite3"),
@@ -534,6 +538,13 @@ def create_app(service=None, owner=None, collector=None):
             required_task_id(body), note=str(body.get("note", ""))
         )
         return asdict(task)
+
+    @app.post("/api/reopen")
+    async def reopen(body=Body(...)):
+        """Undo a pre-click failure so the operator can retry after a fix."""
+        body = required_object(body)
+        note = str(body.get("note") or "").strip() or "本地预提交失败（未点击），修复后退回待审"
+        return asdict(service.reopen_failed(required_task_id(body), note))
 
     @app.post("/api/unlock")
     async def unlock(body=Body(...)):

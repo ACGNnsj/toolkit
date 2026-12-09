@@ -452,6 +452,9 @@ class StateMachineTest(unittest.TestCase):
             ("submitting", "submitted"),
             ("submitting", "failed"),
             ("submitting", "unknown"),
+            # A failure that never clicked may go back to review; the
+            # clicked-at guard lives in SQLiteStore._change_state.
+            ("failed", "pending_review"),
         }
         for source in states:
             for destination in states:

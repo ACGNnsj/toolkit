@@ -91,6 +91,7 @@ ReportSubmitter 边界
 - 在任何实际点击调用之前，必须先在独立数据库事务中写入并提交 submission_attempts.clicked_at；持久化失败不得调用点击。clicked_at 是保守的点击派发边界，不证明平台已经收到提交。
 - 点击调用一旦开始，之后任何异常、断连、超时或进程退出都按 **unknown** 恢复，禁止自动重试；取得明确结果后再写入终态和证据。
 - 不依赖 Playwright 测试运行器的 retry 执行业务副作用重试。
+- 浏览器可执行文件必须能解析出来：Playwright 只认自己那个版本的构建，依赖升级后该构建常常缺失而旧版还在盘上，此时每次启动都报 “Executable doesn't exist”，看起来像站点故障其实是环境错配。程序启动时统一解析一次（配置的路径优先，否则从 ms-playwright 目录取现存最新的 chromium 构建），解析不到才交给 Playwright 自己决定。
 
 ### 4.3 SessionOwner / ReportSubmitter
 
@@ -198,7 +199,9 @@ pending_review → confirmed → submitting
 
 暂停是队列级开关。验证码、登录失效、选择器变化、异常提示、达到日限和启动恢复都会暂停队列；恢复队列需要操作者明确动作。
 
-当前原型把 failed 也视为终态，再次处理通过新证据、人工解锁和关联任务完成。首版不默认增加 failed → pending_review；若实施要放宽，必须另行评审，避免绕过重新确认。
+failed 分为两种：点击前失败（本地环境问题，如浏览器可执行文件缺失、页面没打开）是本地故障，平台没有见到任何投诉，允许经人工操作退回 pending_review（记录 reopened 事件、清空旧错误码），退回后必须重新确认材料；点击后失败一律按 unknown 处理，不得退回。
+
+因此放宽后的迁移集合是：pending_review → confirmed → submitting → submitted / failed / unknown，外加 failed → pending_review（仅限从未产生 clicked_at 的任务）。退回待审不绕过任何确认门禁：材料仍需重新检查与确认，证据与去重标识不变。
 
 提交后出现任何无法识别为明确成功的响应，都按 unknown 处理。若真实实测发现稳定的“明确拒绝”回执，再评审是否新增 rejected，首版不凭空预设。
 

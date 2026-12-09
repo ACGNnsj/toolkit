@@ -567,6 +567,11 @@ class SQLiteStore:
             ("submitting", "submitted"),
             ("submitting", "failed"),
             ("submitting", "unknown"),
+            # A failure that never reached the click is a local problem
+            # (missing browser, dead page), not a complaint the platform
+            # saw. Returning it to review costs the operator a fresh
+            # confirmation, so nothing is bypassed.
+            ("failed", "pending_review"),
         }
         if (task.state, new_state) not in legal:
             raise InvalidTransition(f"{task.state} -> {new_state} is not allowed")
@@ -578,6 +583,16 @@ class SQLiteStore:
                 raise MaterialError(MATERIAL_MESSAGES[problem])
             if expected_material_hash != task.material_hash:
                 raise MaterialError("confirmation must reference the reviewed material_hash")
+        if (task.state, new_state) == ("failed", "pending_review"):
+            clicked = conn.execute(
+                "SELECT 1 FROM submission_attempts"
+                " WHERE task_id = ? AND clicked_at IS NOT NULL LIMIT 1",
+                (task.id,),
+            ).fetchone()
+            if clicked is not None:
+                raise InvalidTransition(
+                    "a task that was already clicked cannot return to review"
+                )
         if (task.state, new_state) == ("confirmed", "submitting"):
             paused = bool(conn.execute("SELECT paused FROM queue WHERE id = 1").fetchone()[0])
             if paused:
@@ -803,6 +818,24 @@ class SQLiteStore:
                 (now, now, task_id),
             )
             self._event(conn, task_id, "unknown_reviewed", {"note": note})
+            return self._get(conn, task_id)
+
+    def reopen_failed(self, task_id: int, note: str) -> Task:
+        """Send a task that never clicked back to review, with a reason."""
+        note = (note or "").strip()
+        if not note:
+            raise MaterialError("a reopen note is required")
+        with self._lock, self._connection() as conn:
+            task = self._get(conn, task_id)
+            if task.state != "failed":
+                raise InvalidTransition("only a failed task can be reopened")
+            previous = task.error_code
+            self._change_state(conn, task, "pending_review")
+            # The stale failure code would read as a result of the new attempt.
+            conn.execute(
+                "UPDATE tasks SET error_code = NULL WHERE id = ?", (task_id,)
+            )
+            self._event(conn, task_id, "reopened", {"note": note, "was": previous})
             return self._get(conn, task_id)
 
     def unlock_repeat(
@@ -1073,6 +1106,10 @@ class ReportService:
         return self.store.confirm(
             task_id, expected_material_hash=expected_material_hash
         )
+
+    def reopen_failed(self, task_id: int, note: str = "") -> Task:
+        """Return a never-clicked failure to review; confirmation is redone."""
+        return self.store.reopen_failed(task_id, note)
 
     def unlock_repeat(
         self,

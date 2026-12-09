@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 
+from .browser import resolve_executable
 from .weibo_adapter import REAL_REPORT_BASE, WeiboAdapter
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -35,7 +36,7 @@ async def run(args):
         profile_dir=data_dir / "chromium-profile",
         cookies_path=data_dir / "session" / "weibo-cookies.json",
         headless=args.headless,
-        executable_path=os.environ.get("WEIBO_CHROMIUM_EXECUTABLE"),
+        executable_path=resolve_executable(os.environ.get("WEIBO_CHROMIUM_EXECUTABLE")),
         submit_enabled=False,
     )
     task = _ProbeTask(args.url, args.type, args.explanation, args.evidence)

@@ -969,5 +969,30 @@ class ApiTest(unittest.TestCase):
             status, result = self.post("/api/redraft", body)
             self.assertEqual(status, 409, body)
 
+    def test_a_pre_click_failure_can_be_returned_to_review(self):
+        self.start_app([
+            SubmissionResult("failed", error_code="pre_submit_error")
+        ])
+        task = self.confirm(self.import_one())
+        status, failed = self.post("/api/execute", {"task_id": task["id"]})
+        self.assertEqual(status, 200, failed)
+        self.assertEqual(failed["state"], "failed")
+
+        status, reopened = self.post("/api/reopen", {
+            "task_id": task["id"],
+            "note": "换浏览器后重试",
+        })
+        self.assertEqual(status, 200, reopened)
+        self.assertEqual(reopened["state"], "pending_review")
+        self.assertIsNone(reopened["error_code"])
+        # It is a review task again: it needs a fresh confirmation.
+        self.assertIsNone(self.store.next_confirmed())
+
+    def test_reopen_refuses_a_task_that_was_never_failed(self):
+        self.start_app()
+        task = self.import_one()
+        status, result = self.post("/api/reopen", {"task_id": task["id"]})
+        self.assertEqual(status, 409, result)
+
 if __name__ == "__main__":
     unittest.main()
