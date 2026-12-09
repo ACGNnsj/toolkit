@@ -148,6 +148,17 @@ class ProposeTest(unittest.TestCase):
 
 
 
+class DoxxingKeywordTest(unittest.TestCase):
+    def test_carrying_cards_by_hand_is_not_doxxing(self):
+        # “人肉背显卡” means carrying graphics cards by hand, not doxxing.
+        proposal = propose("老外来中国人肉背显卡 #游戏显卡溢价70%#")
+        self.assertNotEqual(proposal.report_type, "违法信息/开盒挂人")
+
+    def test_real_doxxing_words_still_match(self):
+        proposal = propose("已经被人肉搜索，身份证号都挂网上了")
+        self.assertEqual(proposal.report_type, "违法信息/开盒挂人")
+
+
 class ImageEvidenceRuleTest(unittest.TestCase):
     """Rules can declare that their report type needs an uploaded image."""
 

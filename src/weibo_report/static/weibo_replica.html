@@ -216,6 +216,14 @@ textarea{width:100%;height:80px;margin:8px 0}
       cont.style.display = "";
       textarea.style.display = "none";
       submit.style.display = "none";
+      if (scenario === "auto-expand" && selected.classId === "15") {
+        // Some reasons open the second stage on their own: no continue control.
+        cont.style.display = "none";
+        if (node.getAttribute("toggleeditor") !== "0") {
+          textarea.style.display = "";
+        }
+        submit.style.display = "";
+      }
       refresh();
     });
   });

@@ -301,13 +301,30 @@ class WeiboAdapter:
                 return item
         raise PreSubmitError("未找到具体原因：{0}".format(title))
 
+    async def _second_stage_shown(self, page):
+        """True when the reason selection already opened the second stage.
+
+        The real form has two shapes: some reasons open the second stage on
+        their own (the submit control is already visible and no continue
+        control is offered), others need the 继续投诉 control first.
+        """
+        for selector in (TEXTAREA_SELECTOR, SUBMIT_SELECTOR):
+            locator = page.locator(selector)
+            if await locator.count() and await locator.first.is_visible():
+                return True
+        return False
+
     async def _expand_form(self, page, task, artifact_dir):
-        """Open the second stage of the real form through the 继续投诉 control.
+        """Open the second stage of the real form.
 
         The second stage is the only place the explanation field and the submit
-        control become usable, so a missing or inert continue button is a form
-        fault: stop before clicking submit instead of guessing another control.
+        control become usable. Some reasons open it on their own, so the
+        continue control is only required while the second stage is not shown
+        yet: a missing or inert continue button is then a form fault, and the
+        run stops before clicking submit instead of guessing another control.
         """
+        if await self._second_stage_shown(page):
+            return
         button = page.locator(CONTINUE_SELECTOR)
         if await button.count() != 1 or not await button.first.is_visible():
             image = await self._capture(page, task, artifact_dir, "selector-drift")
@@ -321,9 +338,7 @@ class WeiboAdapter:
         # submit control becoming visible is the other valid expansion signal.
         deadline = time.monotonic() + self.action_timeout_ms / 1000
         while time.monotonic() < deadline:
-            if await page.locator(TEXTAREA_SELECTOR).is_visible():
-                return
-            if await page.locator(SUBMIT_SELECTOR).is_visible():
+            if await self._second_stage_shown(page):
                 return
             await page.wait_for_timeout(150)
         image = await self._capture(page, task, artifact_dir, "selector-drift")

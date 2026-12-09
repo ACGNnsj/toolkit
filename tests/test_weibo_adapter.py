@@ -320,6 +320,14 @@ class WeiboAdapterContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.outcome, "submitted")
         self.assertEqual(adapter.click_count, 1)
 
+    async def test_reason_that_opens_on_its_own_still_submits(self):
+        # Some reasons open the second stage on their own: no continue control.
+        adapter = await self.make_adapter(extra_query={"scenario": "auto-expand"})
+        task = self.make_task(report_type="违法信息/售卖个人信息", explanation="")
+        result = await adapter.submit(task, self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "submitted")
+        self.assertEqual(adapter.click_count, 1)
+
     async def test_missing_explanation_box_is_selector_drift(self):
         # The reason needs the box, but the page expands to the submit control only.
         adapter = await self.make_adapter(extra_query={"scenario": "no-textarea"})

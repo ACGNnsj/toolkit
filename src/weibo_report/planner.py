@@ -77,7 +77,19 @@ DEFAULT_RULES = (
     Rule(
         "privacy-doxxing",
         "违法信息/开盒挂人",
-        ("开盒", "人肉", "户籍信息", "身份证号", "手机号曝光"),
+        # Only the doxxing sense of these words counts: 开盒 is also the gaming
+        # term for opening a loot box, and 人肉 also means carrying a load by
+        # hand, so the bare words would report harmless posts.
+        (
+            "开盒挂人",
+            "开盒曝光",
+            "被人肉",
+            "人肉搜索",
+            "人肉曝光",
+            "户籍信息",
+            "身份证号",
+            "手机号曝光",
+        ),
         "该内容公开他人身份或联系方式，属于开盒挂人，请站方核实处理。",
         3,
     ),
