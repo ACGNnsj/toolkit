@@ -7,6 +7,7 @@ still on disk, and every launch then fails with "Executable doesn't exist"
 """
 
 import os
+import sys
 from pathlib import Path
 
 
@@ -28,14 +29,40 @@ def ensure_temp_dir(base: Path) -> Path:
     return folder
 
 
+def _is_frozen() -> bool:
+    return bool(getattr(sys, "frozen", False))
+
+
+def _exe_dir() -> Path | None:
+    exe = getattr(sys, "executable", "") or ""
+    if not exe:
+        return None
+    return Path(exe).parent
+
+
+def _newest_chrome(root: Path):
+    for candidate in sorted(root.glob("chromium-*/chrome-win64/chrome.exe"), reverse=True):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
 def resolve_executable(configured: str | None = None) -> str | None:
-    """Return the chrome.exe to launch, or None to let Playwright decide."""
+    """Return the chrome.exe to launch, or None to let Playwright decide.
+
+    Order: explicit env config, then (frozen only) the Chromium bundled
+    next to the exe under browsers/, then the newest system-cache build.
+    """
     if configured:
         return configured
+    if _is_frozen():
+        exe_dir = _exe_dir()
+        if exe_dir is not None:
+            bundled = _newest_chrome(exe_dir / "browsers")
+            if bundled is not None:
+                return str(bundled)
     root = Path(os.environ.get("LOCALAPPDATA", "")) / "ms-playwright"
-    # Newest build wins: a matching one, when present, beats an older leftover.
-    candidates = sorted(root.glob("chromium-*/chrome-win64/chrome.exe"), reverse=True)
-    for candidate in candidates:
-        if candidate.is_file():
-            return str(candidate)
+    cached = _newest_chrome(root)
+    if cached is not None:
+        return str(cached)
     return None

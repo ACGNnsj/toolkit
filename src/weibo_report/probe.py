@@ -14,10 +14,9 @@ import json
 import os
 from pathlib import Path
 
+from .app import default_data_dir, migrate_legacy_data
 from .browser import resolve_executable
 from .weibo_adapter import REAL_REPORT_BASE, WeiboAdapter
-
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 class _ProbeTask:
@@ -30,7 +29,8 @@ class _ProbeTask:
 
 
 async def run(args):
-    data_dir = Path(os.environ.get("WEIBO_REPORT_DATA_DIR", PROJECT_ROOT / "data"))
+    data_dir = default_data_dir()
+    migrate_legacy_data(data_dir)
     adapter = WeiboAdapter(
         base_url=os.environ.get("WEIBO_REPORT_BASE", REAL_REPORT_BASE),
         profile_dir=data_dir / "chromium-profile",

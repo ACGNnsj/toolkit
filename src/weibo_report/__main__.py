@@ -1,3 +1,4 @@
+import multiprocessing
 import os
 
 import uvicorn
@@ -11,6 +12,7 @@ DEFAULT_PORT = 8000
 
 
 def main():
+    multiprocessing.freeze_support()
     try:
         with SingleInstance():
             uvicorn.run(

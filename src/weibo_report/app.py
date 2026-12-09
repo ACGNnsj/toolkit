@@ -1,6 +1,9 @@
 import csv
 import os
 import re
+import shutil
+import sqlite3
+import sys
 import uuid
 from datetime import datetime
 from contextlib import asynccontextmanager
@@ -38,6 +41,94 @@ STATIC = Path(__file__).resolve().with_name("static")
 MAX_EVIDENCE_BYTES = 10 * 1024 * 1024
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+def _is_frozen() -> bool:
+    return bool(getattr(sys, "frozen", False))
+
+
+def default_data_dir() -> Path:
+    """env override, else frozen %LOCALAPPDATA%/WeiboBatchReport, else PROJECT_ROOT/data."""
+    configured = os.environ.get("WEIBO_REPORT_DATA_DIR")
+    if configured:
+        return Path(configured)
+    if _is_frozen():
+        local = os.environ.get("LOCALAPPDATA", "")
+        if local:
+            return Path(local) / "WeiboBatchReport"
+        return Path.home() / "AppData" / "Local" / "WeiboBatchReport"
+    return PROJECT_ROOT / "data"
+
+
+def _check_db(path: Path):
+    """Return (fk_rows, integrity, task_count) or None when unreadable."""
+    try:
+        conn = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=10)
+    except sqlite3.Error:
+        return None
+    try:
+        fk = conn.execute("PRAGMA foreign_key_check").fetchall()
+        try:
+            row = conn.execute("PRAGMA integrity_check").fetchone()
+            integrity = row[0] if row else None
+        except sqlite3.Error:
+            integrity = None
+        try:
+            count = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+        except sqlite3.Error:
+            count = None
+        return (fk, integrity, count)
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+
+
+def migrate_legacy_data(new_root: Path) -> None:
+    """Copy exe-sibling data/report.sqlite3 into an empty frozen root once.
+
+    ponytail: whole-db copy only; never merge into a non-empty new root.
+    On any check failure the copy is removed and the legacy file is kept.
+    """
+    if not _is_frozen():
+        return
+    new_root = Path(new_root)
+    new_db = new_root / "report.sqlite3"
+    if new_db.exists():
+        return
+    exe = getattr(sys, "executable", "") or ""
+    if not exe:
+        return
+    legacy_db = Path(exe).parent / "data" / "report.sqlite3"
+    if not legacy_db.is_file():
+        return
+    try:
+        if legacy_db.resolve() == new_db.resolve():
+            return
+    except OSError:
+        pass
+    new_root.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.copy2(legacy_db, new_db)
+    except OSError as error:
+        print(f"[weibo-report] legacy data migration failed, kept at {legacy_db}: {error}")
+        return
+    old = _check_db(legacy_db)
+    new = _check_db(new_db)
+    ok = (
+        old is not None and new is not None
+        and old[0] == [] and new[0] == []
+        and old[1] == "ok" and new[1] == "ok"
+        and old[2] is not None and old[2] == new[2]
+    )
+    if not ok:
+        try:
+            new_db.unlink()
+        except OSError:
+            pass
+        print(f"[weibo-report] legacy data migration failed integrity check, kept original at {legacy_db}")
+        return
+    print(f"[weibo-report] migrated legacy data {legacy_db} -> {new_db} ({old[2]} tasks)")
+
 SCENARIOS = {
     "success",
     "pre-submit-failure",
@@ -246,7 +337,8 @@ class SessionOwner:
 
 
 def create_app(service=None, owner=None, collector=None):
-    data_dir = Path(os.environ.get("WEIBO_REPORT_DATA_DIR", PROJECT_ROOT / "data"))
+    data_dir = default_data_dir()
+    migrate_legacy_data(data_dir)
     rules_path = os.environ.get("WEIBO_RULES_PATH")
     if service is None:
         # Resolve the browser once: Playwright's own default build can be absent
