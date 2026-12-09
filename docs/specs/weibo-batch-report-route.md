@@ -154,9 +154,10 @@ ReportSubmitter 边界
 | original_url | 操作者提供的原始 URL，始终保留 |
 | stable_id / canonical_url | 可靠解析出的微博稳定身份和规范链接；无法识别时为空 |
 | report_type / explanation / evidence | 当前举报材料 |
-| state | pending_review / confirmed / submitting / submitted / failed / unknown |
+| state | pending_review / confirmed / submitting / submitted / failed / unknown / dismissed |
 | previous_task_id | 再次举报关联的旧任务 |
 | receipt_id / error_code | 明确回执（真实站点为成功页 URL）或结构化错误 |
+| dismiss_reason | 标记不举报的理由（dismissed 时必填，恢复待审后清空） |
 | evidence_image | 结果截图等证据路径 |
 | created_at / updated_at / submitted_at | UTC 时间戳 |
 | source_uid / published_at | 抓取来源账号与微博发布时间（北京时间 ISO）；手工导入时为空 |
@@ -183,6 +184,7 @@ ReportSubmitter 边界
 
 ~~~text
 pending_review → confirmed → submitting
+pending_review → dismissed → pending_review（两条迁移都须填理由）
                               ├─→ submitted
                               ├─→ failed
                               └─→ unknown
@@ -196,12 +198,13 @@ pending_review → confirmed → submitting
 | submitted | 取得明确成功回执 | 查看、人工跟踪后续处置 |
 | failed | 点击提交前失败，或验证码/页面异常导致未点击 | 人工处理；不自动重试 |
 | unknown | 可能已经点击，但结果不明确 | 禁止自动重试，必须人工核对 |
+| dismissed | 操作者逐条读完后判定不举报 | 填理由后恢复待审；不进入确认、批量确认或执行 |
 
 暂停是队列级开关。验证码、登录失效、选择器变化、异常提示、达到日限和启动恢复都会暂停队列；恢复队列需要操作者明确动作。
 
 failed 分为两种：点击前失败（本地环境问题，如浏览器可执行文件缺失、页面没打开）是本地故障，平台没有见到任何投诉，允许经人工操作退回 pending_review（记录 reopened 事件、清空旧错误码），退回后必须重新确认材料；点击后失败一律按 unknown 处理，不得退回。
 
-因此放宽后的迁移集合是：pending_review → confirmed → submitting → submitted / failed / unknown，外加 failed → pending_review（仅限从未产生 clicked_at 的任务）。退回待审不绕过任何确认门禁：材料仍需重新检查与确认，证据与去重标识不变。
+因此放宽后的迁移集合是：pending_review → confirmed → submitting → submitted / failed / unknown，外加 failed → pending_review（仅限从未产生 clicked_at 的任务）。退回待审不绕过任何确认门禁：材料仍需重新检查与确认，证据与去重标识不变。另有 pending_review → dismissed 与 dismissed → pending_review，两条都必须填写理由，事件分别为 dismissed 与 reopened_from_dismissed，落 task_events 审计。
 
 提交后出现任何无法识别为明确成功的响应，都按 unknown 处理。若真实实测发现稳定的“明确拒绝”回执，再评审是否新增 rejected，首版不凭空预设。
 
@@ -300,6 +303,14 @@ failed 分为两种：点击前失败（本地环境问题，如浏览器可执�
 - 修法：privacy-doxxing 只保留开盒挂人、开盒曝光、被人肉、人肉搜索、人肉曝光、户籍信息、身份证号、手机号曝光等具体词，裸词“开盒”“人肉”不再命中；重新拟定时模型同样判定 74 为新闻转发、无可指认的违规内容。
 - 最终处置：74 按操作者此前对同账号同形态转发（任务 1–15）的一贯口径人工改判为“违规营销/标题党、带节奏”后再确认提交，审计留痕同时记录模型判无可投诉的说明与人工改判；回执 https://service.account.weibo.com/success?type=1&from=19999&cat=46，started_at 12:22:11Z → clicked_at 12:22:13Z → finished_at 12:22:13Z，outcome=submitted。
 - 结论与边界：表单形态变化要么被适配器容错、要么在点击前暂停，不会误点提交；关键词规则改为高精确取向，具体违规仍需模型与人工确认。平台是否受理仍不可观测。
+
+### 10.7 待审队列清洗：不举报状态与转发关键词只扫自有文字（2026-12-09）
+
+- 新增 dismissed（不举报）状态：schema v3 迁移重建 tasks 表放行该状态并增加 dismiss_reason 列，老数据原样保留并经副本验证（79 条总数与外键检查不变）；/api/dismiss 与 /api/reopen-dismissed 均要求理由非空，理由同时落任务行与 task_events 审计日志；dismissed 不进入确认、批量确认或执行，填恢复理由可回 pending_review。界面状态文案显示“不举报”。
+- 关键词规则误命中根因：planner 原来对整张卡片文本扫描，转发条里被转发媒体的话题标签和正文也能命中——任务 19 的“内幕曝光”出自北京日报话题标签、任务 29 的“网传”出自三只松鼠致歉声明正文，账号自有文字只是“赢麻了”“唉，资本”。修法：转发条只扫描自有文字（“来自 微博极速版”标记之后、第一个 @ 或【之前），非转发条不变；新增 OwnTextTest 两条用例（媒体词不命中、自有辱骂词仍命中）。
+- 队列清洗实测：61 条 pending_review 逐条读自有文字后处置——58 条空类型加 19、29 两条误命中共 60 条标记不举报，每条理由按其自有文字写明依据（仅“赢麻了”的转发、观点/感叹句、无查看权限、#话题#+赢麻了，以及 70 号转载图片注明未取证、可恢复）；只有 35 号自有文字“日本鬼子太坏了”属有把握可投诉，按既有材料（人身攻击/侮辱谩骂）确认并单条提交。
+- 35 提交结果：attempt 24 outcome=submitted，started 13:30:26Z → clicked 13:30:28Z → finished 13:30:28Z，回执 https://service.account.weibo.com/success?type=1&from=19999&cat=6，证据截图 task-35-submitted.png。清洗后队列：submitted 18、dismissed 60、failed 1、pending_review 0，队列已暂停。
+- 结论与边界：dismissed 是操作者的本地决定而非平台结果，可随时恢复待审；70 号图片内容未取证，只凭文本判定不举报，取证后应恢复复核。平台是否受理仍不可观测。
 
 ## 11. 实施拆分与验收
 

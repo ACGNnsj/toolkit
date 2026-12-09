@@ -546,6 +546,22 @@ def create_app(service=None, owner=None, collector=None):
         note = str(body.get("note") or "").strip() or "本地预提交失败（未点击），修复后退回待审"
         return asdict(service.reopen_failed(required_task_id(body), note))
 
+    @app.post("/api/dismiss")
+    async def dismiss(body=Body(...)):
+        """Call a reviewed task off as not worth reporting, with a reason."""
+        return asdict(
+            service.dismiss(required_task_id(body), note=str(body.get("note", "")))
+        )
+
+    @app.post("/api/reopen-dismissed")
+    async def reopen_dismissed(body=Body(...)):
+        """Undo a call-off so the task is reviewed again."""
+        return asdict(
+            service.reopen_dismissed(
+                required_task_id(body), note=str(body.get("note", ""))
+            )
+        )
+
     @app.post("/api/unlock")
     async def unlock(body=Body(...)):
         task = service.unlock_repeat(

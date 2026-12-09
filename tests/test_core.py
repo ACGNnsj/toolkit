@@ -151,7 +151,7 @@ class StoreTestMixin:
             )
             self.assertEqual(
                 conn.execute("SELECT version FROM schema_migrations").fetchall(),
-                [(1,), (2,)],
+                [(1,), (2,), (3,)],
             )
             self.assertEqual(
                 conn.execute("SELECT paused FROM queue WHERE id = 1").fetchone(),
@@ -386,6 +386,21 @@ class StateMachineTest(unittest.TestCase):
         self.assertEqual(confirmed.state, "confirmed")
         with self.assertRaises(MaterialError):
             self.store.update_material(confirmed.id, explanation="too late")
+
+    def test_dismiss_requires_reason_and_can_reopen(self):
+        task = self.import_task()
+        with self.assertRaises(MaterialError):
+            self.store.dismiss(task.id, "")
+        dismissed = self.store.dismiss(task.id, "只是转发媒体新闻，无可投诉内容")
+        self.assertEqual(dismissed.state, "dismissed")
+        self.assertEqual(dismissed.dismiss_reason, "只是转发媒体新闻，无可投诉内容")
+        with self.assertRaises(InvalidTransition):
+            self.store.confirm(
+                task.id, expected_material_hash=dismissed.material_hash
+            )
+        reopened = self.store.reopen_dismissed(task.id, "重新核对后恢复待审")
+        self.assertEqual(reopened.state, "pending_review")
+        self.assertIsNone(reopened.dismiss_reason)
 
     def test_confirmation_is_bound_to_the_reviewed_material(self):
         task = self.import_task()

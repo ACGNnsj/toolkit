@@ -20,6 +20,8 @@ async function api(path, body) {
   return data;
 }
 
+const STATE_LABEL = { dismissed: '不举报' };
+
 function taskHtml(task) {
   const id = task.id;
   const editable = task.state === 'pending_review';
@@ -34,7 +36,7 @@ function taskHtml(task) {
       '</details>'
     : '';
   return '<article class="task-card" data-task-id="' + id + '" data-previous-task-id="' + (task.previous_task_id || '') + '">' +
-    '<h3>任务 ' + id + ' <span id="state-' + id + '" class="state">' + escapeHtml(task.state) + '</span></h3>' +
+    '<h3>任务 ' + id + ' <span id="state-' + id + '" class="state">' + escapeHtml(STATE_LABEL[task.state] || task.state) + '</span></h3>' +
     '<p class="meta">原始 URL：' + escapeHtml(task.original_url) + '<br>' +
       '稳定 ID：' + escapeHtml(task.stable_id || '无法识别，禁止提交') + '<br>' +
       '发布时间：' + escapeHtml(task.published_at || '未知') + '<br>' +
@@ -49,7 +51,13 @@ function taskHtml(task) {
       '<button id="save-' + id + '" data-action="save" data-id="' + id + '" type="button">保存并检查材料</button>' +
       '<span id="material-status-' + id + '" role="status"></span>' +
       '<button id="confirm-' + id + '" data-action="confirm" data-id="' + id + '" type="button">仅确认当前材料</button>' +
-      '<button id="confirm-run-' + id + '" data-action="confirm-run" data-id="' + id + '" type="button">确认并执行当前一条</button>' : '') +
+      '<button id="confirm-run-' + id + '" data-action="confirm-run" data-id="' + id + '" type="button">确认并执行当前一条</button>' +
+      '<label>不举报理由 <textarea id="dismiss-reason-' + id + '"></textarea></label>' +
+      '<button id="dismiss-' + id + '" data-action="dismiss" data-id="' + id + '" type="button">标记为不举报</button>' : '') +
+    (task.state === 'dismissed' ?
+      '<p class="meta">不举报理由：' + escapeHtml(task.dismiss_reason || '未记录') + '</p>' +
+      '<label>恢复理由 <textarea id="reopen-reason-' + id + '"></textarea></label>' +
+      '<button id="reopen-dismissed-' + id + '" data-action="reopen-dismissed" data-id="' + id + '" type="button">恢复为待审</button>' : '') +
     (task.state === 'confirmed' ?
       '<button id="execute-' + id + '" data-action="execute" data-id="' + id + '" type="button">执行当前一条</button>' : '') +
     (terminal ?
@@ -243,6 +251,10 @@ $('#tasks').addEventListener('click', (event) => {
       await api('/api/execute', { task_id: id });
     } else if (button.dataset.action === 'reopen') {
       await api('/api/reopen', { task_id: id });
+    } else if (button.dataset.action === 'dismiss') {
+      await api('/api/dismiss', { task_id: id, note: $('#dismiss-reason-' + id).value });
+    } else if (button.dataset.action === 'reopen-dismissed') {
+      await api('/api/reopen-dismissed', { task_id: id, note: $('#reopen-reason-' + id).value });
     } else if (button.dataset.action === 'review-unknown') {
       await api('/api/unknown/review', {
         task_id: id,

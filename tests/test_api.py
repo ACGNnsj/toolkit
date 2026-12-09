@@ -156,6 +156,26 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(status, 200)
         return confirmed
 
+    def test_dismiss_and_reopen_dismissed_via_api(self):
+        self.start_app()
+        task = self.import_one()
+        status, _ = self.post("/api/dismiss", {"task_id": task["id"], "note": ""})
+        self.assertEqual(status, 409)
+        status, result = self.post(
+            "/api/dismiss",
+            {"task_id": task["id"], "note": "只是转发媒体新闻，无可投诉内容"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(result["state"], "dismissed")
+        self.assertEqual(result["dismiss_reason"], "只是转发媒体新闻，无可投诉内容")
+        status, result = self.post(
+            "/api/reopen-dismissed",
+            {"task_id": task["id"], "note": "重新核对后恢复待审"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(result["state"], "pending_review")
+        self.assertIsNone(result["dismiss_reason"])
+
     def test_csv_import_honors_url_header_and_deduplicates(self):
         self.start_app()
         status, result = self.post("/api/import", {
@@ -185,7 +205,7 @@ class ApiTest(unittest.TestCase):
         self.start_app()
         endpoints = [
             "/api/material", "/api/confirm", "/api/execute",
-            "/api/unknown/review", "/api/unlock",
+            "/api/unknown/review", "/api/unlock", "/api/dismiss", "/api/reopen-dismissed",
         ]
         invalid_ids = [None, True, False, 1.9, "1", 0, -1]
         for endpoint in endpoints:

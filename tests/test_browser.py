@@ -145,6 +145,23 @@ class BrowserFlowTest(unittest.TestCase):
         smoke.parent.mkdir(parents=True, exist_ok=True)
         self.page.screenshot(path=str(smoke), full_page=True)
 
+    def test_dismiss_and_reopen_dismissed_in_ui(self):
+        self.start_app()
+        self.page.goto(self.base_url)
+        self.page.locator("#url-input").fill("https://weibo.com/123/AbC123?fixture=success")
+        self.page.locator("#import-button").click()
+        card = self.page.locator(".task-card").filter(
+            has_text="https://weibo.com/123/AbC123?fixture=success"
+        )
+        card.wait_for()
+        task_id = card.get_attribute("data-task-id")
+        self.page.locator(f"#dismiss-reason-{task_id}").fill("只是转发媒体新闻，无可投诉内容")
+        self.page.locator(f"#dismiss-{task_id}").click()
+        expect(self.page.locator(f"#state-{task_id}")).to_have_text("不举报")
+        self.page.locator(f"#reopen-reason-{task_id}").fill("重新核对后恢复待审")
+        self.page.locator(f"#reopen-dismissed-{task_id}").click()
+        expect(self.page.locator(f"#state-{task_id}")).to_have_text("pending_review")
+
     def test_no_receipt_ui_closure_does_not_resubmit(self):
         self.start_app()
         task_id = self.run_flow("no-receipt")

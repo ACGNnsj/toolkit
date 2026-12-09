@@ -148,6 +148,26 @@ class ProposeTest(unittest.TestCase):
 
 
 
+class OwnTextTest(unittest.TestCase):
+    def test_media_headline_keywords_do_not_match_when_reposting(self):
+        # The rumor words live in the forwarded media headline and body,
+        # not in the account's own words before the @.
+        text = (
+            "某账号 11-29 18:07 来自 微博极速版 赢麻了 @北京日报 "
+            "【#伊朗用星链打美军内幕曝光#】据新华社报道，网传消息称此事后马斯克大怒。"
+        )
+        proposal = propose(text, repost_of="https://weibo.com/1893892941/RtDCb61jV")
+        self.assertEqual(proposal.report_type, "")
+
+    def test_own_words_still_match_when_reposting(self):
+        text = (
+            "某账号 11-29 18:07 来自 微博极速版 你这傻逼滚出去 @北京日报 "
+            "【#话题#】据新华社报道。"
+        )
+        proposal = propose(text, repost_of="https://weibo.com/1893892941/RtDCb61jV")
+        self.assertEqual(proposal.report_type, "人身攻击/侮辱谩骂")
+
+
 class DoxxingKeywordTest(unittest.TestCase):
     def test_carrying_cards_by_hand_is_not_doxxing(self):
         # “人肉背显卡” means carrying graphics cards by hand, not doxxing.

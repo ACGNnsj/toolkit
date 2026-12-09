@@ -197,10 +197,34 @@ def _normalize(text):
     return re.sub(r"\s+", " ", str(text or "")).strip()
 
 
+
+
+REPOST_MARKER_RE = re.compile(r"来自\s*微博极速版")
+
+
+def own_text(text, repost_of=None):
+    """Only the words the account wrote, without the forwarded content.
+
+    A repost's own words sit between the client marker and the first @ or
+    【 of the forwarded source. Keywords inside the media headline or body
+    are not the account's speech, so they must not decide the complaint.
+    """
+    body = _normalize(text)
+    if not repost_of:
+        return body
+    match = REPOST_MARKER_RE.search(body)
+    if match:
+        body = body[match.end():]
+    for stop in ("@", "【"):
+        index = body.find(stop)
+        if index >= 0:
+            body = body[:index]
+    return body.strip()
+
 def propose(text, rules=None, *, repost_of=None) -> Proposal:
     """Score the post text against the rules and return the best proposal."""
     rules = list(rules) if rules is not None else list(DEFAULT_RULES)
-    body = _normalize(text)
+    body = own_text(text, repost_of)
     scores = []
     for rule in rules:
         hits = tuple(word for word in rule.keywords if word and word in body)

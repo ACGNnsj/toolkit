@@ -149,6 +149,7 @@ class Task:
     created_at: str
     updated_at: str
     submitted_at: str | None
+    dismiss_reason: str | None = None
     source_uid: str | None = None
     published_at: str | None = None
     source_text: str | None = None
@@ -247,6 +248,42 @@ ALTER TABLE tasks ADD COLUMN proposal_confidence TEXT;
 ALTER TABLE tasks ADD COLUMN proposal_notes TEXT;
 """
 
+# Version 3 adds the "dismissed" state: the operator can mark a task as not
+# worth reporting and the reason stays on the row. SQLite cannot change a
+# CHECK constraint in place, so the table is rebuilt once.
+TASKS_V3 = """
+CREATE TABLE tasks_v3 (
+    id INTEGER PRIMARY KEY,
+    original_url TEXT NOT NULL,
+    stable_id TEXT,
+    canonical_url TEXT,
+    report_type TEXT NOT NULL DEFAULT '',
+    explanation TEXT NOT NULL DEFAULT '',
+    evidence TEXT NOT NULL DEFAULT '',
+    material_hash TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN (
+        'pending_review', 'confirmed', 'submitting',
+        'submitted', 'failed', 'unknown', 'dismissed'
+    )),
+    previous_task_id INTEGER REFERENCES tasks(id),
+    unlock_reason TEXT,
+    receipt_id TEXT,
+    error_code TEXT,
+    evidence_image TEXT,
+    unknown_reviewed_at TEXT,
+    dismiss_reason TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    submitted_at TEXT,
+    source_uid TEXT,
+    published_at TEXT,
+    source_text TEXT,
+    repost_of TEXT,
+    proposal_confidence TEXT,
+    proposal_notes TEXT
+);
+"""
+
 
 class SQLiteStore:
     def __init__(self, db_path, clock=utc_now):
@@ -276,22 +313,72 @@ class SQLiteStore:
             conn.close()
 
     def migrate(self):
-        with self._lock, self._connection(immediate=True) as conn:
-            self._apply(conn, SCHEMA_V1)
-            conn.execute(
-                "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(1, ?)",
-                (self.clock(),),
-            )
-            applied = {
-                row[0]
-                for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
-            }
-            if 2 not in applied:
-                self._apply(conn, SCHEMA_V2)
+        with self._lock:
+            with self._connection(immediate=True) as conn:
+                self._apply(conn, SCHEMA_V1)
                 conn.execute(
-                    "INSERT INTO schema_migrations(version, applied_at) VALUES(2, ?)",
+                    "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(1, ?)",
                     (self.clock(),),
                 )
+                applied = {
+                    row[0]
+                    for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
+                }
+                if 2 not in applied:
+                    self._apply(conn, SCHEMA_V2)
+                    conn.execute(
+                        "INSERT INTO schema_migrations(version, applied_at) VALUES(2, ?)",
+                        (self.clock(),),
+                    )
+            if 3 not in applied:
+                self._migrate_v3()
+
+    def _migrate_v3(self) -> None:
+        """Rebuild the tasks table so the state CHECK accepts 'dismissed'.
+
+        The rebuild drops the parent table, so foreign keys are switched off
+        for the transaction. The pragma is a no-op inside a transaction, so
+        this needs its own connection.
+        """
+        conn = sqlite3.connect(self.db_path, timeout=10)
+        try:
+            conn.isolation_level = None
+            conn.execute("PRAGMA foreign_keys = OFF")
+            conn.execute("BEGIN IMMEDIATE")
+            columns = [
+                row[1] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()
+            ]
+            conn.execute("DROP TABLE IF EXISTS tasks_v3")
+            self._apply(conn, TASKS_V3)
+            conn.execute(
+                "INSERT INTO tasks_v3 ({0}) SELECT {1}, NULL FROM tasks".format(
+                    ", ".join(columns + ["dismiss_reason"]), ", ".join(columns)
+                )
+            )
+            conn.execute("DROP TABLE tasks")
+            conn.execute("ALTER TABLE tasks_v3 RENAME TO tasks")
+            conn.execute("CREATE INDEX IF NOT EXISTS tasks_state_idx ON tasks(state)")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS tasks_stable_id_idx ON tasks(stable_id)"
+            )
+            conn.execute(
+                "CREATE UNIQUE INDEX IF NOT EXISTS tasks_previous_unique_idx "
+                "ON tasks(previous_task_id) WHERE previous_task_id IS NOT NULL"
+            )
+            conn.execute(
+                "INSERT INTO schema_migrations(version, applied_at) VALUES(3, ?)",
+                (self.clock(),),
+            )
+            conn.execute("COMMIT")
+        except Exception:
+            conn.execute("ROLLBACK")
+            raise
+        finally:
+            try:
+                conn.execute("PRAGMA foreign_keys = ON")
+            except sqlite3.Error:
+                pass
+            conn.close()
 
     @staticmethod
     def _apply(conn, script: str) -> None:
@@ -572,6 +659,10 @@ class SQLiteStore:
             # saw. Returning it to review costs the operator a fresh
             # confirmation, so nothing is bypassed.
             ("failed", "pending_review"),
+            # A reviewed task can be called off as not worth reporting, and
+            # a call-off can be undone: both moves are the operator's.
+            ("pending_review", "dismissed"),
+            ("dismissed", "pending_review"),
         }
         if (task.state, new_state) not in legal:
             raise InvalidTransition(f"{task.state} -> {new_state} is not allowed")
@@ -610,7 +701,7 @@ class SQLiteStore:
         elif receipt_id or error_code:
             raise MaterialError("receipt_id/error_code are only valid at a terminal transition")
 
-        allowed = {"receipt_id", "error_code", "evidence_image"}
+        allowed = {"receipt_id", "error_code", "evidence_image", "dismiss_reason"}
         unknown_fields = set(fields) - allowed
         if unknown_fields:
             raise DomainError(f"unsupported result fields: {sorted(unknown_fields)}")
@@ -836,6 +927,32 @@ class SQLiteStore:
                 "UPDATE tasks SET error_code = NULL WHERE id = ?", (task_id,)
             )
             self._event(conn, task_id, "reopened", {"note": note, "was": previous})
+            return self._get(conn, task_id)
+
+    def dismiss(self, task_id: int, note: str) -> Task:
+        """Call a reviewed task off as not worth reporting, with a reason."""
+        note = (note or "").strip()
+        if not note:
+            raise MaterialError("a dismiss reason is required")
+        with self._lock, self._connection() as conn:
+            task = self._get(conn, task_id)
+            if task.state != "pending_review":
+                raise InvalidTransition("only a pending task can be dismissed")
+            self._change_state(conn, task, "dismissed", dismiss_reason=note)
+            self._event(conn, task_id, "dismissed", {"note": note})
+            return self._get(conn, task_id)
+
+    def reopen_dismissed(self, task_id: int, note: str) -> Task:
+        """Send a called-off task back to review; the reason stays in the log."""
+        note = (note or "").strip()
+        if not note:
+            raise MaterialError("a reopen note is required")
+        with self._lock, self._connection() as conn:
+            task = self._get(conn, task_id)
+            if task.state != "dismissed":
+                raise InvalidTransition("only a dismissed task can be reopened")
+            self._change_state(conn, task, "pending_review", dismiss_reason=None)
+            self._event(conn, task_id, "reopened_from_dismissed", {"note": note})
             return self._get(conn, task_id)
 
     def unlock_repeat(
@@ -1110,6 +1227,14 @@ class ReportService:
     def reopen_failed(self, task_id: int, note: str = "") -> Task:
         """Return a never-clicked failure to review; confirmation is redone."""
         return self.store.reopen_failed(task_id, note)
+
+    def dismiss(self, task_id: int, note: str = "") -> Task:
+        """Mark a reviewed task as not worth reporting; it is never submitted."""
+        return self.store.dismiss(task_id, note)
+
+    def reopen_dismissed(self, task_id: int, note: str = "") -> Task:
+        """Undo a call-off so the task is reviewed again."""
+        return self.store.reopen_dismissed(task_id, note)
 
     def unlock_repeat(
         self,
