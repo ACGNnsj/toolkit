@@ -322,6 +322,11 @@ failed 分为两种：点击前失败（本地环境问题，如浏览器可执�
 - 任务列表筛选与批量不举报（#18 不做独立原型，直接实现最小版）：三个筛选（状态/只看空类型/折叠已终态）在前端过滤 `current.tasks`，显式选状态优先于折叠；`POST /api/dismiss-batch` 对一串 task_id 用同一理由逐条 dismiss，单条失败进 skipped 不中断。批量只动当前筛选里的 pending_review 行，理由必填，仍带确认框。
 - 后置项与理由：模型限流排队（#22 第 5 项，实测第 6 次即 429，但真实重拟已能靠「只补被限流回退」分批完成，先不做队列）；打包分发（P5 单列）；图片 OCR 取证（#17 只做格式对齐）；多账号与归档导出（地图迷雾区，未到决策点）。
 - 验证：241 项测试通过（Chromium 149.0.7827.55），新增 8 项覆盖上述四项；`node --check` 通过。
+### 10.9 打包实施：同捆 Chromium 1255 与 frozen 数据根迁移（%LOCALAPPDATA%，#28）
+
+- 同捆 Chromium 1255：playwright 1.65.2 期望 chromium-1255（Chrome for Testing 159.0.8154.6），onedir 分发须同捆完整的 chromium-1255，不得用本机旧 chromium-1228 冒充。`browser.resolve_executable()` 顺序为 WEIBO_CHROMIUM_EXECUTABLE > frozen 时 exe 同级 browsers/chromium-*/chrome-win64/chrome.exe（新者优先）> %LOCALAPPDATA%/ms-playwright 缓存 glob > None；非 frozen 不读同捆目录。
+- frozen 数据根：`app.default_data_dir()` 在 frozen 时默认 %LOCALAPPDATA%/WeiboBatchReport，WEIBO_REPORT_DATA_DIR 仍优先；非 frozen 维持 PROJECT_ROOT/data。probe 与 create_app 共用同一解析。首启迁移只在新根无 report.sqlite3 且 exe 同级 data/report.sqlite3 存在时整库复制，并核对 foreign_key_check 为空、integrity_check=ok、任务数不变；失败删副本、留原地告警，不覆盖已有新库。STATIC 仍走 Path(__file__).with_name(static)，spec datas 收 static 到 _MEIPASS/weibo_report/static。单实例互斥体名不变。
+- 生产 spec 真源：packaging/weibo-report.spec（入口 packaging/entry.py 等价 python -m weibo_report，不带探针钩子），collect_all(playwright)、排除 headless shell 与 tkinter/matplotlib/numpy/pandas；PyInstaller 6.22.3 只在 packaging/requirements-build.txt 单独声明，不进 requirements.lock。构建、冷启、体积与无 env 全链路验收数值见 #28 resolution 评论（本节只记口径，不复制大表）。
 
 ## 11. 实施拆分与验收
 

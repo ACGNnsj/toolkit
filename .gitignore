@@ -47,3 +47,7 @@ playwright-report/
 *.sqlite3
 *.sqlite3-*
 *.log
+
+# PyInstaller build output (packaging/weibo-report.spec)
+dist/
+build/

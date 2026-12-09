@@ -54,7 +54,7 @@ $env:PYTHONPATH = "src"
 可选环境变量：
 
 - WEIBO_HEADLESS=1：后台运行 Chromium；默认显示独立浏览器窗口。
-- WEIBO_REPORT_DATA_DIR：改变数据库、profile 和证据的根目录。
+- WEIBO_REPORT_DATA_DIR：改变数据库、profile 和证据的根目录。未设置时，开发运行用仓库 PROJECT_ROOT/data；frozen（打包 exe）默认 %LOCALAPPDATA%\WeiboBatchReport，且 exe 同级 data\report.sqlite3 会在新根为空时一次性拷贝迁移（外键/完整性/任务数核对，失败留原地告警，不覆盖不删除）。
 - WEIBO_FIXTURE_BASE_URL：改变本地 fixture 服务地址，默认 http://127.0.0.1:8000。
 - WEIBO_CHROMIUM_EXECUTABLE：指定 Chromium 可执行文件。
 - WEIBO_PORT：改变 loopback 服务端口，默认 8000。
@@ -184,4 +184,17 @@ UI 冒烟截图：[P2 成功闭环](docs/evidence/p2-ui-success.png)。
 
 ## 后续阶段
 
-P4 已按 docs/specs/weibo-batch-report-route.md 的 10.3 节完成真实站点验证，账号抓取到逐条提交的链路按 10.4 节跑通，10.5 节记录了 2026-12-09 的单条真实复测与受理口径，10.6 节记录了同日的表单形态漂移与关键词误命中修复，10.7 节记录了同日的待审队列清洗：新增不举报状态，60 条标记不举报，35 提交成功，待审清零；10.8 节记录了同日按 #21 拍板落地的四项优化——启动自愈临时目录、真实模式图片口径对齐平台名单、误命中样本回归集、任务列表筛选与批量不举报。仍未核实的公开频率阈值、附件限制和平台受理结果保留为已知边界：阈值无法靠单次提交测出，而要测出来只能故意收紧间隔直到被拒，那正是本工具禁止的做法。P5（Windows 打包）仍需单独评审。
+P4 已按 docs/specs/weibo-batch-report-route.md 的 10.3 节完成真实站点验证，账号抓取到逐条提交的链路按 10.4 节跑通，10.5 节记录了 2026-12-09 的单条真实复测与受理口径，10.6 节记录了同日的表单形态漂移与关键词误命中修复，10.7 节记录了同日的待审队列清洗：新增不举报状态，60 条标记不举报，35 提交成功，待审清零；10.8 节记录了同日按 #21 拍板落地的四项优化——启动自愈临时目录、真实模式图片口径对齐平台名单、误命中样本回归集、任务列表筛选与批量不举报。仍未核实的公开频率阈值、附件限制和平台受理结果保留为已知边界：阈值无法靠单次提交测出，而要测出来只能故意收紧间隔直到被拒，那正是本工具禁止的做法。P5（Windows 打包）已按 #28 落地，见下方「打包构建」。第一版接受无签名 sideload。
+
+## 打包构建（onedir + 同捆 Chromium 1255）
+
+生产 spec 真源在 packaging/weibo-report.spec（入口 packaging/entry.py，等价 python -m weibo_report；探针 smoke 钩子不带入）。PyInstaller 只作构建依赖，单独声明在 packaging/requirements-build.txt，不进 requirements.txt/requirements.lock。
+
+~~~powershell
+uv pip install --python .venv\Scripts\python.exe -r packaging\requirements-build.txt
+.venv\Scripts\python.exe -m playwright install chromium
+.venv\Scripts\python.exe -m PyInstaller --noconfirm --clean packaging\weibo-report.spec
+Copy-Item -Recurse "$env:LOCALAPPDATA\ms-playwright\chromium-1255" dist\weibo-report\browsers\chromium-1255
+~~~
+
+playwright 1.65.2 期望 chromium-1255（Chrome for Testing 159.0.8154.6）；同捆目录必须是完整的 chromium-1255，不得用旧 chromium-1228 冒充。打包后 resolver 顺序为 WEIBO_CHROMIUM_EXECUTABLE > 同捆 browsers/ > 系统 ms-playwright 缓存 > None。frozen 数据根默认 %LOCALAPPDATA%\WeiboBatchReport（WEIBO_REPORT_DATA_DIR 优先），exe 目录不写运行数据；旧 data\report.sqlite3 首启迁移见上。dist/ 与 build/ 已被 .gitignore 忽略，不进仓。
