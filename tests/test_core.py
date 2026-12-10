@@ -151,7 +151,7 @@ class StoreTestMixin:
             )
             self.assertEqual(
                 conn.execute("SELECT version FROM schema_migrations").fetchall(),
-                [(1,), (2,), (3,), (4,), (5,)],
+                [(1,), (2,), (3,), (4,), (5,), (6,)],
             )
             self.assertEqual(
                 conn.execute("SELECT paused FROM queue WHERE id = 1").fetchone(),
@@ -442,6 +442,46 @@ class StateMachineTest(unittest.TestCase):
         )
         self.assertTrue(all(row.archived_at for row in result["archived"]))
         self.assertIsNone(self.store.get_task(live.id).archived_at)
+
+    def test_login_session_register_switch_and_gate(self):
+        # The active slot is whichever row carries the active flag;
+        # a freshly migrated ledger always opens on slot 1 (default).
+        active = self.store.active_login_session()
+        self.assertEqual(active["key"], "default")
+        self.assertEqual(active["id"], 1)
+        self.assertEqual(self.store.login_session_paths(1), {
+            "chromium": "chromium-profile",
+            "collector": "collector-profile",
+            "cookies": "session/weibo-cookies.json",
+        })
+
+        second = self.store.register_login_session("work", label="工作号")
+        self.assertEqual(second["key"], "work")
+        self.assertEqual(second["label"], "工作号")
+        self.assertEqual(second["enabled"], 1)
+        self.assertEqual(self.store.register_login_session("work", label="改名") ,
+                         {**second, "label": "工作号"})
+        self.assertEqual(self.store.login_session_paths(second["id"]), {
+            "chromium": "chromium-profile-work",
+            "collector": "collector-profile-work",
+            "cookies": "session/weibo-cookies-work.json",
+        })
+        with self.assertRaises(MaterialError):
+            self.store.register_login_session(" ../evil ", label="x")
+        with self.assertRaises(MaterialError):
+            self.store.register_login_session("Bad Key", label="x")
+        with self.assertRaises(MaterialError):
+            self.store.switch_login_session(second["id"], "  ")
+        switched = self.store.switch_login_session(second["id"], "换到工作号重抓")
+        self.assertEqual(switched["key"], "work")
+        self.assertEqual(self.store.active_login_session()["id"], second["id"])
+        self.assertTrue(switched["last_used_at"])
+        switched_back = self.store.switch_login_session(1, "回默认号")
+        self.assertEqual(switched_back["key"], "default")
+        confirmed = self.task_in_state("confirmed")
+        with self.assertRaises(InvalidTransition):
+            self.store.switch_login_session(second["id"], "队列里还有已确认任务")
+        self.assertEqual(self.store.active_login_session()["id"], 1)
 
     def test_confirmation_is_bound_to_the_reviewed_material(self):
         task = self.import_task()

@@ -146,9 +146,30 @@ function renderTargetOptions() {
   if (keep && targets.some((t) => String(t.id) === keep)) sel.value = keep;
 }
 
+function renderLoginSessions() {
+  const sel = document.querySelector('#login-session-select');
+  if (!sel) return;
+  const sessions = (current && current.login_sessions) || [];
+  const active = (current && current.active_login_session) || {};
+  const keep = sel.value || (active.id ? String(active.id) : '');
+  const labelOf = (s) => {
+    const name = (s.label || '').trim() || s.key;
+    return (s.id === active.id ? '当前：' : '') + name + '（' + s.key + '）';
+  };
+  sel.innerHTML = sessions.map((s) =>
+    '<option value="' + escapeHtml(String(s.id)) + '">' + escapeHtml(labelOf(s)) + '</option>').join('') ||
+    '<option value="">默认登录态</option>';
+  if (keep && sessions.some((s) => String(s.id) === keep)) sel.value = keep;
+  else if (active.id) sel.value = String(active.id);
+  const real = current.mode === 'real';
+  sel.disabled = !real;
+  const btn = document.querySelector('#login-session-switch-button');
+  if (btn) btn.disabled = !real || !sessions.length;
+}
 async function refresh() {
   current = await api('/api/state');
   renderTargetOptions();
+  renderLoginSessions();
   const shown = visibleTasks();
   $('#tasks').innerHTML = shown.map(taskHtml).join('') ||
     '<p>暂无任务' + (current.tasks.length ? '（已按筛选隐藏 ' + current.tasks.length + ' 条）' : '') + '</p>';
@@ -321,6 +342,22 @@ $('#archive-batch-button').addEventListener('click', () => action(async () => {
   const result = await api('/api/archive-batch', { task_ids: targets.map((task) => task.id), note });
   $('#filter-status').textContent =
     '已归档 ' + result.archived.length + ' 条，跳过 ' + result.skipped.length + ' 条';
+}));
+
+$('#login-session-switch-button').addEventListener('click', () => action(async () => {
+  const target = document.querySelector('#login-session-select').value;
+  const note = $('#login-session-note').value.trim();
+  if (!target) {
+    $('#login-status').textContent = '请先选择登录态';
+    return;
+  }
+  if (!note) {
+    $('#login-status').textContent = '切换登录态必须填写理由';
+    return;
+  }
+  if (!confirm('切换到所选登录态？正在抓取或已确认任务会被拒绝。')) return;
+  await api('/api/login-session-switch', { login_session_id: Number(target), note });
+  $('#login-status').textContent = '已切换登录态，下次抓取用新登录态';
 }));
 
 $('#pause-toggle').addEventListener('click', () => action(async () => {

@@ -257,6 +257,87 @@ class ApiTest(unittest.TestCase):
         )
         self.assertIsNone(self.store.get_task(live["id"]).archived_at)
 
+    def test_login_session_register_switch_and_recollect_via_api(self):
+        from weibo_report.collector import CollectedPost
+        from weibo_report.weibo_adapter import WeiboAdapter
+
+        class StubCollector:
+            def __init__(self):
+                self.profile_dir = None
+                self.cookies_path = None
+                self.seen = []
+
+            async def collect(self, account, **kwargs):
+                self.seen.append((account, str(self.profile_dir), str(self.cookies_path)))
+                return [CollectedPost(
+                    "https://weibo.com/5890077522/ReLog0001",
+                    "ReLog0001",
+                    "2026-12-01T10:00:00+08:00",
+                    "刷单兼职日结，加微信领任务",
+                    None,
+                    "5890077522",
+                )]
+
+            async def close(self):
+                return None
+
+        adapter = WeiboAdapter(
+            profile_dir=self.root / "data" / "chromium-profile",
+            cookies_path=self.root / "data" / "session" / "weibo-cookies.json",
+            headless=True,
+            submit_enabled=False,
+        )
+        self.collector = StubCollector()
+        # The injected stub still needs the file paths the switch rebinds.
+        self.collector.profile_dir = self.root / "data" / "collector-profile"
+        self.collector.cookies_path = self.root / "data" / "session" / "weibo-cookies.json"
+        self.start_app(submitter=adapter)
+
+        status, state = self.request("GET", "/api/state")
+        self.assertEqual(status, 200)
+        self.assertEqual(state["active_login_session"]["key"], "default")
+        self.assertEqual([s["key"] for s in state["login_sessions"]], ["default"])
+
+        status, result = self.post("/api/collect", {"account": "5890077522", "days": 90})
+        self.assertEqual(status, 200, result)
+        self.assertEqual(len(result["tasks"]), 1)
+
+        status, registered = self.post("/api/login-sessions", {
+            "key": "work", "label": "工作号"
+        })
+        self.assertEqual(status, 200, registered)
+        self.assertEqual(registered["key"], "work")
+        status, _ = self.post("/api/login-sessions", {"key": "Bad Key", "label": "x"})
+        self.assertEqual(status, 409)
+        status, _ = self.post("/api/login-session-switch", {
+            "login_session_id": registered["id"], "note": "  "
+        })
+        self.assertEqual(status, 409)
+
+        status, switched = self.post("/api/login-session-switch", {
+            "login_session_id": registered["id"], "note": "换到工作号重抓"
+        })
+        self.assertEqual(status, 200, switched)
+        self.assertEqual(switched["active_login_session"]["key"], "work")
+        self.assertIn("work", str(adapter.profile_dir))
+        self.assertIn("weibo-cookies-work.json", str(adapter.cookies_path))
+        self.assertIn("collector-profile-work", str(self.collector.profile_dir))
+
+        status, recaptured = self.post("/api/collect", {"account": "5890077522", "days": 90})
+        self.assertEqual(status, 200, recaptured)
+        self.assertEqual(len(recaptured["tasks"]), 1)
+        self.assertEqual(recaptured["tasks"][0]["id"], result["tasks"][0]["id"])
+        self.assertEqual(self.collector.seen[-1][0], "5890077522")
+        self.assertIn("collector-profile-work", self.collector.seen[-1][1])
+        self.assertIn("weibo-cookies-work.json", self.collector.seen[-1][2])
+
+        self.confirm(result["tasks"][0])
+        status, _ = self.post("/api/login-session-switch", {
+            "login_session_id": 1, "note": "回默认号"
+        })
+        self.assertEqual(status, 409)
+        self.assertEqual(self.store.active_login_session()["key"], "work")
+
     def test_state_lists_targets_and_collected_tasks_carry_target_id(self):
         self.start_app()
         status, state = self.request("GET", "/api/state")
@@ -1211,8 +1292,9 @@ class ExportSnapshotTest(unittest.TestCase):
         )
         status, snapshot = self.test_case.request("GET", "/api/export.json")
         self.assertEqual(status, 200)
-        self.assertEqual(snapshot["schema_version"], 5)
+        self.assertEqual(snapshot["schema_version"], 6)
         self.assertEqual(len(snapshot["tasks"]), 1)
+        self.assertEqual(snapshot["login_sessions"][0]["key"], "default")
         self.assertIn("archived_at", snapshot["tasks"][0])
         self.assertEqual(snapshot["tasks"][0]["explanation"], '说明含\"引号\"与\n换行')
         self.assertGreaterEqual(len(snapshot["task_events"]), 2)
@@ -1233,7 +1315,7 @@ class ExportSnapshotTest(unittest.TestCase):
         self.assertEqual(snapshot["tasks"], [])
         self.assertTrue(all(e["event_type"].startswith("queue_") for e in snapshot["task_events"]))
         self.assertEqual(snapshot["submission_attempts"], [])
-        self.assertEqual(snapshot["schema_version"], 5)
+        self.assertEqual(snapshot["schema_version"], 6)
         status, payload = self.test_case.request("GET", "/api/export.csv")
         self.assertEqual(status, 200)
         self.assertEqual(payload["csv"].splitlines()[0][:2], "id")

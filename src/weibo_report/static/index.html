@@ -64,6 +64,14 @@
       <button id="archive-batch-button" type="button">批量归档已终态（当前筛选）</button>
       <span id="filter-status" role="status"></span>
       <span id="redraft-status" role="status"></span>
+      <label>登录态
+        <select id="login-session-select" disabled>
+          <option value="">默认登录态</option>
+        </select>
+      </label>
+      <label>切换理由 <input id="login-session-note" type="text" placeholder="如：第二个账号手工换登录态后重抓"></label>
+      <button id="login-session-switch-button" type="button" disabled>切换登录态</button>
+      <span id="login-status" role="status"></span>
       <button id="run-button" type="button">批量提交已确认</button>
       <span id="queue-status" role="status"></span>
     </section>

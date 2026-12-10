@@ -211,6 +211,15 @@ class BrowserFlowTest(unittest.TestCase):
         expect(self.page.locator(".task-card")).to_have_count(1)
         expect(self.page.locator(f"#state-{task_id}")).to_have_text("submitted")
 
+    def test_login_session_controls_disabled_in_fixture(self):
+        self.start_app()
+        self.page.goto(self.base_url)
+        expect(self.page.locator("#login-session-switch-button")).to_be_disabled()
+        expect(self.page.locator("#login-session-select")).to_contain_text("默认登录态", timeout=15000)
+        state = self.page.evaluate("fetch('/api/state').then(r => r.json())")
+        self.assertEqual(state["active_login_session"]["key"], "default")
+        self.assertEqual(len(state["login_sessions"]), 1)
+
     def test_target_filter_narrows_cards_by_account(self):
         self.start_app()
         self.page.goto(self.base_url)

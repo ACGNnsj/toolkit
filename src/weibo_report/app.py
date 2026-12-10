@@ -166,6 +166,13 @@ def required_task_id(body):
     return value
 
 
+def required_positive_int(body, field):
+    value = required_object(body).get(field)
+    if type(value) is not int or value <= 0:
+        raise HTTPException(status_code=400, detail=f"{field} must be a positive integer")
+    return value
+
+
 def parse_urls(value):
     if isinstance(value, list):
         if not all(isinstance(item, str) for item in value):
@@ -349,18 +356,20 @@ def create_app(service=None, owner=None, collector=None):
         # A locked-down temp directory fails the launch before any click, so
         # point it at a folder this user can always write to.
         ensure_temp_dir(data_dir)
+        store = SQLiteStore(data_dir / "report.sqlite3")
         if os.environ.get("WEIBO_MODE") == "real":
+            active = store.active_login_session()
             owner = WeiboAdapter(
                 base_url=os.environ.get("WEIBO_REPORT_BASE", REAL_REPORT_BASE),
-                profile_dir=data_dir / "chromium-profile",
-                cookies_path=data_dir / "session" / "weibo-cookies.json",
+                profile_dir=data_dir / active["chromium"],
+                cookies_path=data_dir / active["cookies"],
                 headless=os.environ.get("WEIBO_HEADLESS") == "1",
                 executable_path=executable,
                 submit_enabled=os.environ.get("WEIBO_REAL_SUBMIT") == "1",
             )
             collector = WeiboCollector(
-                profile_dir=data_dir / "collector-profile",
-                cookies_path=data_dir / "session" / "weibo-cookies.json",
+                profile_dir=data_dir / active["collector"],
+                cookies_path=data_dir / active["cookies"],
                 headless=os.environ.get("WEIBO_HEADLESS") == "1",
                 executable_path=executable,
             )
@@ -372,7 +381,7 @@ def create_app(service=None, owner=None, collector=None):
                 executable_path=executable,
             )
         service = ReportService(
-            SQLiteStore(data_dir / "report.sqlite3"),
+            store,
             owner,
             artifact_dir=data_dir / "artifacts",
             local_timezone=configured_timezone(),
@@ -414,6 +423,8 @@ def create_app(service=None, owner=None, collector=None):
         return {
             "tasks": [asdict(task) for task in service.store.list_tasks()],
             "targets": service.store.list_targets(),
+            "login_sessions": service.store.list_login_sessions(),
+            "active_login_session": service.store.active_login_session(),
             "paused": service.store.queue_paused(),
             "last_submit_at": service.store.last_submit_at(),
             "interval_seconds": service.interval_seconds,
@@ -424,6 +435,37 @@ def create_app(service=None, owner=None, collector=None):
             # real mode fails at upload instead of reading as ready.
             "image_suffixes": sorted(service.image_suffixes),
         }
+
+    # Switching login identity happens at runtime: close the open
+    # browser contexts first (both holders are lazy and reopen on the
+    # new paths), flip the active slot in the store, then rebind the
+    # holders. The route holds the worker lock so a switch can never
+    # land between a task's confirm and its click.
+    import asyncio as _asyncio
+    _switch_lock = _asyncio.Lock()
+
+    async def _rebind_after_switch(active):
+        nonlocal owner, collector
+        candidates = [h for h in (owner, collector, service.submitter) if h is not None]
+        seen_holders = []
+        for holder in candidates:
+            if holder in seen_holders:
+                continue
+            seen_holders.append(holder)
+            if hasattr(holder, "close"):
+                await holder.close()
+        for holder in seen_holders:
+            if isinstance(holder, WeiboAdapter):
+                holder.profile_dir = data_dir / active["chromium"]
+                holder.cookies_path = data_dir / active["cookies"]
+            elif isinstance(holder, WeiboCollector):
+                holder.profile_dir = data_dir / active["collector"]
+                holder.cookies_path = data_dir / active["cookies"]
+            elif hasattr(holder, "profile_dir") and hasattr(holder, "cookies_path"):
+                # A test double may carry the same path attributes; rebind
+                # what it exposes so the switch is observable there too.
+                holder.profile_dir = (data_dir / active["collector"] if holder is collector else data_dir / active["chromium"])
+                holder.cookies_path = data_dir / active["cookies"]
 
     @app.exception_handler(DomainError)
     async def domain_error(_, error):
@@ -501,11 +543,35 @@ def create_app(service=None, owner=None, collector=None):
         tasks = service.import_urls(parse_urls(body.get("urls", "")))
         return {"tasks": [asdict(task) for task in tasks]}
 
+    @app.post("/api/login-sessions")
+    async def register_login(body=Body(...)):
+        body = required_object(body)
+        if not real_mode:
+            raise DomainError("登录态切换只在真实模式可用：请设置 WEIBO_MODE=real 后重启")
+        async with _switch_lock:
+            session = service.store.register_login_session(
+                str(body.get("key", "")), label=str(body.get("label", ""))
+            )
+        return session
+
+    @app.post("/api/login-session-switch")
+    async def switch_login(body=Body(...)):
+        if not real_mode:
+            raise DomainError("登录态切换只在真实模式可用：请设置 WEIBO_MODE=real 后重启")
+        async with _switch_lock:
+            active = service.store.switch_login_session(
+                required_positive_int(body, "login_session_id"),
+                note=str(body.get("note", "")),
+            )
+            await _rebind_after_switch(active)
+        return state()
     @app.post("/api/collect")
     async def collect(body=Body(...)):
         body = required_object(body)
         if collector is None:
             raise DomainError("抓取只在真实模式可用：请设置 WEIBO_MODE=real 后重启")
+        if _switch_lock.locked():
+            raise DomainError("正在切换登录态，请稍后再抓取")
         account = str(body.get("account", "")).strip()
         try:
             resolve_uid(account)

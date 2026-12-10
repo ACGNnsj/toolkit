@@ -326,6 +326,26 @@ ALTER TABLE tasks ADD COLUMN archived_at TEXT;
 CREATE INDEX IF NOT EXISTS tasks_archived_idx ON tasks(archived_at);
 """
 
+# Version 6 adds the login-session registry: one operator identity per
+# slot, each with its own browser profile and cookies file. Slot 1 keeps
+# the pre-v6 paths, so an existing login survives the upgrade untouched.
+# The queue gate stays global (see v4): switching slots never changes
+# the pause, interval or daily-limit semantics.
+SCHEMA_V6 = """
+CREATE TABLE IF NOT EXISTS login_sessions (
+    id INTEGER PRIMARY KEY,
+    key TEXT NOT NULL UNIQUE,
+    label TEXT NOT NULL DEFAULT '',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    is_active INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT
+);
+INSERT OR IGNORE INTO login_sessions(id, key, label, enabled, is_active, created_at)
+VALUES(1, 'default', '默认登录态', 1, 1, '');
+CREATE INDEX IF NOT EXISTS login_sessions_active_idx ON login_sessions(is_active);
+"""
+
 
 class SQLiteStore:
     def __init__(self, db_path, clock=utc_now):
@@ -379,6 +399,8 @@ class SQLiteStore:
                 # v5 only adds a nullable stamp, so it runs in this same
                 # transaction right after v4 settles.
                 need_v5 = 5 not in applied
+                # v6 only creates its own table, so it settles here too.
+                need_v6 = 6 not in applied
             if 3 not in applied:
                 self._migrate_v3()
             with self._lock:
@@ -397,6 +419,12 @@ class SQLiteStore:
                         self._apply(conn, SCHEMA_V5)
                         conn.execute(
                             "INSERT INTO schema_migrations(version, applied_at) VALUES(5, ?)",
+                            (self.clock(),),
+                        )
+                    if need_v6 and 6 not in applied_now:
+                        self._apply(conn, SCHEMA_V6)
+                        conn.execute(
+                            "INSERT INTO schema_migrations(version, applied_at) VALUES(6, ?)",
                             (self.clock(),),
                         )
 
@@ -666,6 +694,12 @@ class SQLiteStore:
             ]
             for event in events:
                 event.pop("details_json", None)
+            login_sessions = [
+                {**dict(r), **self._login_session_paths(r)}
+                for r in conn.execute(
+                    "SELECT * FROM login_sessions ORDER BY id"
+                ).fetchall()
+            ]
             queue_row = conn.execute(
                 "SELECT paused, last_submit_at FROM queue WHERE id = 1"
             ).fetchone()
@@ -682,8 +716,106 @@ class SQLiteStore:
                 "paused": bool(queue_row[0]) if queue_row else False,
                 "last_submit_at": queue_row[1] if queue_row else None,
             },
+            "login_sessions": login_sessions,
         }
 
+
+    # --- login-session registry (v6) ---
+    LOGIN_SESSION_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+    def _login_session_paths(self, row) -> dict:
+        key = row["key"]
+        if key == "default":
+            return {
+                "chromium": "chromium-profile",
+                "collector": "collector-profile",
+                "cookies": "session/weibo-cookies.json",
+            }
+        return {
+            "chromium": f"chromium-profile-{key}",
+            "collector": f"collector-profile-{key}",
+            "cookies": f"session/weibo-cookies-{key}.json",
+        }
+
+    def login_session_paths(self, session_id: int) -> dict:
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT key FROM login_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        if row is None:
+            raise DomainError(f"login session not found: {session_id}")
+        return self._login_session_paths(row)
+
+    def list_login_sessions(self) -> list[dict]:
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM login_sessions ORDER BY id"
+            ).fetchall()
+            return [{**dict(row), **self._login_session_paths(row)} for row in rows]
+
+    def active_login_session(self) -> dict:
+        with self._connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM login_sessions WHERE is_active = 1 ORDER BY id LIMIT 1"
+            ).fetchone()
+        if row is None:
+            raise DomainError("no active login session")
+        return {**dict(row), **self._login_session_paths(row)}
+
+    def register_login_session(self, key: str, label: str = "") -> dict:
+        key = str(key or "").strip()
+        if not self.LOGIN_SESSION_KEY_RE.fullmatch(key):
+            raise MaterialError("login session key must match [a-z0-9][a-z0-9_-]{0,31}")
+        with self._lock, self._connection(immediate=True) as conn:
+            row = conn.execute(
+                "SELECT * FROM login_sessions WHERE key = ?", (key,)
+            ).fetchone()
+            if row is not None:
+                return {**dict(row), **self._login_session_paths(row)}
+            conn.execute(
+                "INSERT INTO login_sessions(key, label, enabled, is_active, created_at) VALUES(?, ?, 1, 0, ?)",
+                (key, str(label or ""), self.clock()),
+            )
+            sid = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+            row = conn.execute(
+                "SELECT * FROM login_sessions WHERE id = ?", (sid,)
+            ).fetchone()
+        return {**dict(row), **self._login_session_paths(row)}
+
+    def switch_login_session(self, session_id: int, note: str) -> dict:
+        note = (note or "").strip()
+        if not note:
+            raise MaterialError("a login session switch reason is required")
+        with self._lock, self._connection(immediate=True) as conn:
+            row = conn.execute(
+                "SELECT * FROM login_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+            if row is None:
+                raise DomainError(f"login session not found: {session_id}")
+            if not row["enabled"]:
+                raise InvalidTransition("login session is disabled")
+            blocking = conn.execute(
+                "SELECT COUNT(*) FROM tasks WHERE state IN ('confirmed', 'submitting')"
+            ).fetchone()[0]
+            if blocking:
+                raise InvalidTransition(
+                    "login session cannot switch while confirmed or submitting tasks exist"
+                )
+            conn.execute("UPDATE login_sessions SET is_active = 0")
+            now = self.clock()
+            conn.execute(
+                "UPDATE login_sessions SET is_active = 1, last_used_at = ? WHERE id = ?",
+                (now, session_id),
+            )
+            self._event(conn, None, "login_session_switched", {
+                "login_session_id": session_id,
+                "key": row["key"],
+                "note": note,
+            })
+            row = conn.execute(
+                "SELECT * FROM login_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        return {**dict(row), **self._login_session_paths(row)}
     def list_tasks(self) -> list[Task]:
         with self._connection() as conn:
             rows = conn.execute("SELECT * FROM tasks ORDER BY id").fetchall()

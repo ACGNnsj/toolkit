@@ -373,6 +373,15 @@ failed 分为两种：点击前失败（本地环境问题，如浏览器可执�
 - 注入缝：`LlmPlanner(..., sleep=...)` 可注入等待函数，缺省用 `time.sleep`；等待时才解析（`(self._sleep or time.sleep)(wait)`）——构造时绑死原始 `time.sleep` 会让测试的 `mock.patch("weibo_report.planner.time.sleep")` 失效（实测 147 秒真实睡眠、6 项假失败），故只存注入值、调用时决定。
 - 验证：新增 4 项（429 多轮恢复、Retry-After 优先、封顶 60 秒、5xx 只重试一次），既有持续 429 用例改断言试满 6 次且 slept=[2.0,4.0,8.0,16.0,32.0]；全量 297 项通过（293 基线 +4 新增），TEMP=D:/toolkit/artifacts/test-tmp，Chromium 149.0.7827.55。未做：跨进程限流队列、按端点自适应并发——单进程串行拟定已够，429 排队只是等窗口，不改拟定顺序。
 
+### 10.15 多登录态切换：命名槽、默认槽路径不动、确认中拒绝切换（2026-12-10）
+
+
+登录态 = profile 目录 + cookies 文件两件套。schema v6 新增 `login_sessions` 表：`default` 槽沿用原路径（`chromium-profile` / `collector-profile` / `session/weibo-cookies.json`），现有登录态一字不动；命名槽按 key 派生 `chromium-profile-<key>`、`collector-profile-<key>`、`session/weibo-cookies-<key>.json`。操作者仍手工换登录态（在槽目录下放 cookies、手动登录），程序不做自动登录。
+
+- 注册与切换：`POST /api/login-sessions` 登记新槽（key 只认 `^[a-z0-9][a-z0-9_-]{0,31}$`，重复注册不改 label）；`POST /api/login-session-switch` 带非空理由切换：先关旧浏览器上下文，再把 adapter/collector（以及注入的 service.submitter）的 profile_dir 与 cookies_path 重绑到新槽。切换与抓取互斥（抓取在切换期间直接拒绝，切换走 `_switch_lock`）；队列里有 `confirmed` / `submitting` 任务时拒绝切换，防止已确认任务被换到另一登录身份下提交；`pending_review` 任务切到新槽后仍可审可提交（用新登录态提交）是预期语义。切换写 `task_events` 队列级审计（`login_session_switched`，带 login_session_id、key 与理由）。
+- 队列语义不变：per-identity 的日限/间隔暂不按 profile 分区，全局暂停、60 秒间隔、每日 100 条仍按原语义计算。切换只换身份与落点，单实例互斥体与 `queue` 单行表语义不动。
+- 真实模式启动按 DB 里活动槽的路径装配 adapter/collector（`default` 槽即今天的路径）；`GET /api/state` 下发 `login_sessions` 与 `active_login_session`；只读导出顺带导出 `login_sessions`（含派生路径）。界面在抓取区有登录态下拉与切换理由输入，fixture 模式禁用两控件。
+- 红测先行（core 槽位注册/门禁、API 切换后重绑重抓、浏览器 fixture 禁用）再实现 v6 与重绑；全量测试结果见提交说明。
 ## 11. 实施拆分与验收
 
 | 阶段 | 交付 | 验收 |
