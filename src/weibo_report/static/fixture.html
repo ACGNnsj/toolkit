@@ -24,6 +24,7 @@
     if (scenario === 'captcha') document.querySelector('#captcha').hidden = false;
     if (scenario === 'login-expired') document.querySelector('#login-expired').hidden = false;
     if (scenario === 'selector-drift') document.querySelector('#submit-report').id = 'changed-submit';
+    if (scenario === 'no-tags') document.querySelector('#submit-report').id = 'changed-submit';
     if (scenario === 'unclickable') document.querySelector('#submit-report').disabled = true;
     document.querySelector('#changed-submit, #submit-report').addEventListener('click', () => {
       if (scenario === 'no-receipt') return;

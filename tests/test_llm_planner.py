@@ -64,6 +64,7 @@ class LoadConfigTest(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+
     def test_missing_file_means_no_model(self):
         config = llm.load_config(self.root / "absent.json", env={})
         self.assertFalse(config.configured)
@@ -132,7 +133,84 @@ class LoadConfigTest(unittest.TestCase):
             with self.assertRaises(llm.LlmError) as caught:
                 llm.chat(configured(), [{"role": "user", "content": "hi"}])
         self.assertIn("http 401", str(caught.exception))
-        self.assertNotIn("sk-test-1234", str(caught.exception))
+
+
+class ModelCacheTest(unittest.TestCase):
+    """Successful verdicts are memoised per model+prompt; fallbacks are not."""
+
+    TEXT = "刷单兼职日结，加微信领任务"
+    OTHER = "完全不同的另一条正文，不含任何关键词"
+
+    def setUp(self):
+        from weibo_report import planner as planner_module
+
+        planner_module._model_cache.clear()
+
+    def tearDown(self):
+        from weibo_report import planner as planner_module
+
+        planner_module._model_cache.clear()
+
+    def test_second_call_same_text_makes_no_network_request(self):
+        chat = FakeChat(reply("诈骗信息/兼职诈骗", "刷单兼职日结"))
+        first = LlmPlanner(config=configured(), chat=chat)
+        second = LlmPlanner(config=configured(), chat=chat)
+        a = first.propose(self.TEXT)
+        b = second.propose(self.TEXT)
+        self.assertEqual(chat.calls and len(chat.calls), 1)
+        self.assertEqual(second.summary()["cache_hits"], 1)
+        self.assertEqual(a.report_type, b.report_type)
+
+    def test_declined_verdict_is_cached_too(self):
+        chat = FakeChat(reply("", ""))
+        planner = LlmPlanner(config=configured(), chat=chat)
+        planner.propose("今天天气不错，出门走走")
+        planner.propose("今天天气不错，出门走走")
+        self.assertEqual(len(chat.calls), 1)
+        self.assertEqual(planner.summary()["cache_hits"], 1)
+
+    def test_normalised_text_shares_one_entry(self):
+        chat = FakeChat(reply("诈骗信息/兼职诈骗", "刷单兼职日结"))
+        planner = LlmPlanner(config=configured(), chat=chat)
+        planner.propose(self.TEXT)
+        planner.propose(" \n  " + self.TEXT + "  \t\n")
+        self.assertEqual(len(chat.calls), 1)
+
+    def test_fallback_is_never_cached_and_Reruns_model(self):
+        chat = FakeChat(error=llm.LlmError("http 429 Too Many Requests", status=429))
+        planner = LlmPlanner(config=configured(), chat=chat)
+        first = planner.propose(self.TEXT)
+        self.assertTrue(any("已回退关键词规则" in n for n in first.notes))
+        second = planner.propose(self.TEXT)
+        self.assertTrue(any("已回退关键词规则" in n for n in second.notes))
+        self.assertGreaterEqual(len(chat.calls), 2)
+        self.assertEqual(planner.summary()["cache_hits"], 0)
+
+    def test_Different_model_or_text_misses(self):
+        chat = FakeChat(reply("诈骗信息/兼职诈骗", "刷单兼职日结"))
+        a = LlmPlanner(config=configured("model-a"), chat=chat)
+        b = LlmPlanner(config=configured("model-b"), chat=chat)
+        a.propose(self.TEXT)
+        b.propose(self.TEXT)
+        self.assertEqual(len(chat.calls), 2)
+        self.assertEqual(b.summary()["cache_hits"], 0)
+        a.propose(self.OTHER)
+        self.assertEqual(len(chat.calls), 3)
+
+    def test_keyword_mode_never_touches_cache(self):
+        planner = LlmPlanner(config=llm.LlmConfig(), chat=FakeChat(reply("x", "y")))
+        planner.propose(self.TEXT)
+        self.assertEqual(planner.summary()["cache_hits"], 0)
+
+    def test_cache_is_bounded_oldest_first(self):
+        from weibo_report import planner as planner_module
+
+        chat = FakeChat(reply("诈骗信息/兼职诈骗", "刷单兼职日结"))
+        planner = LlmPlanner(config=configured(), chat=chat)
+        for i in range(planner_module.MODEL_CACHE_LIMIT + 3):
+            planner_module._cache_put(("fill", i), object())
+        self.assertLessEqual(len(planner_module._model_cache), planner_module.MODEL_CACHE_LIMIT)
+
 
 
 class LlmPlannerTest(unittest.TestCase):

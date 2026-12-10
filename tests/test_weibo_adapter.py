@@ -185,6 +185,16 @@ class WeiboAdapterContractTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.pause)
         self.assertEqual(adapter.click_count, 0)
 
+    async def test_missing_tags_is_selector_drift(self):
+        # Class list present but every specific reason gone: drift at the
+        # tag stage, not a retryable pre-submit error.
+        adapter = await self.make_adapter(extra_query={"scenario": "no-tags"})
+        result = await adapter.submit(self.make_task(), self.temp_root / "artifacts", lambda: None)
+        self.assertEqual(result.outcome, "failed")
+        self.assertEqual(result.error_code, "selector_drift")
+        self.assertTrue(result.pause)
+        self.assertEqual(adapter.click_count, 0)
+
     async def test_empty_explanation_never_clicks(self):
         adapter = await self.make_adapter()
         with self.assertRaises(PreSubmitError):

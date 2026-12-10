@@ -289,8 +289,15 @@ class WeiboAdapter:
         raise PreSubmitError("未找到一级举报类型：{0}".format(title))
 
     async def _select_tag(self, page, class_id, title):
+        # A page with no specific reasons at all is form drift, not a bad
+        # task: stop and pause instead of degrading to a retryable
+        # pre-submit error that would mask a broken selector.
         items = page.locator(TAG_SELECTOR)
         total = await items.count()
+        if total == 0:
+            raise Halted(
+                SubmissionResult("failed", error_code="selector_drift", pause=True)
+            )
         for index in range(total):
             item = items.nth(index)
             if (await item.get_attribute("parent_class_id") or "") != class_id:
@@ -556,6 +563,12 @@ class WeiboAdapter:
         if len(chain) == 3 and chain[2] not in tag_tip:
             raise PreSubmitError("具体原因说明与页面不一致")
 
+        # Tag presence is re-checked after selection: a tag list that
+        # vanished mid-flow is drift, and downstream steps must not run.
+        if await page.locator(TAG_SELECTOR).count() == 0:
+            raise Halted(
+                SubmissionResult("failed", error_code="selector_drift", pause=True)
+            )
         needs_explanation = (await tag_node.get_attribute("toggleeditor")) != "0"
         await self._expand_form(page, task, artifact_dir)
         if needs_explanation:

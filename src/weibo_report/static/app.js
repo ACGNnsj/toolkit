@@ -194,7 +194,7 @@ $('#collect-button').addEventListener('click', () => action(async () => {
     const drafter = result.drafter || {};
     const engine = drafter.engine === 'llm'
       ? '；拟定引擎 ' + drafter.model + '（模型拟定 ' + drafter.drafted + ' 条，判定无可投诉 '
-        + drafter.declined + ' 条，回退关键词 ' + drafter.fallback + ' 条）'
+        + drafter.declined + ' 条，回退关键词 ' + drafter.fallback + ' 条，缓存命中 ' + (drafter.cache_hits || 0) + ' 条）'
       : '；拟定引擎 关键词规则';
     $('#collect-status').textContent =
       '抓取 ' + result.tasks.length + ' 条，已拟定 ' + proposed + ' 条，待人工确认' + engine + note;
@@ -251,7 +251,7 @@ $('#redraft-button').addEventListener('click', () => action(async () => {
     const drafter = result.drafter || {};
     const engine = drafter.engine === 'llm'
       ? '（' + drafter.model + '：拟定 ' + drafter.drafted + ' 条，判定无可投诉 ' + drafter.declined
-        + ' 条，回退关键词 ' + drafter.fallback + ' 条，重试 ' + (drafter.retried || 0) + ' 次）'
+        + ' 条，回退关键词 ' + drafter.fallback + ' 条，重试 ' + (drafter.retried || 0) + ' 次，缓存命中 ' + (drafter.cache_hits || 0) + ' 条）'
       : '（关键词规则，未配置模型）';
     $('#redraft-status').textContent =
       '重拟 ' + result.redrafted.length + ' 条，跳过 ' + result.skipped.length + ' 条' + engine;

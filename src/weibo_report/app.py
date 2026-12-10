@@ -137,6 +137,7 @@ SCENARIOS = {
     "captcha",
     "login-expired",
     "selector-drift",
+    "no-tags",
     "unclickable",
 }
 URL_HEADERS = {"url", "original_url", "链接", "微博链接"}

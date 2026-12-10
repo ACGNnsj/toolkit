@@ -349,6 +349,14 @@ failed 分为两种：点击前失败（本地环境问题，如浏览器可执�
 - 不做多登录：抓取与提交共用 data/session 登录态，换号需手工换登录态后重抓。
 - 验证：全量 277 项通过（274 基线 +3 新增：同帖双目标双任务、state 目标列表、界面按目标筛选），TEMP=D:/toolkit/artifacts/test-tmp，Chromium 149.0.7827.55。
 
+### 10.12 模型响应进程内缓存与选择器漂移台账冒烟（#39/#40，2026-12-10）
+
+- 模型缓存（#39，依据 research/model-cost.md）：`LlmPlanner` 增加进程级结果缓存（上限 512，老条目先淘汰）。键 = (chat 对象恒等, endpoint, model, 规则指纹, default_type, own_text 正文哈希)；生产共用 llm.chat，故 collect 与 redraft 跨请求命中，新 FakeChat 不继承他人答案；关键词模式不碰缓存。只缓存成功拟定与判无投诉结果，429/传输失败回退关键词规则不进缓存，重跑仍走模型。stats 增加 cache_hits 计数，collect/redraft 状态串回传「缓存命中 N 条」。验收：同文二次调用零网络往返（计数断言）、回退条目重跑仍走模型、既有 llm 用例全绿（ModelCacheTest 7 项）。
+- 选择器台账（#40，依据 research/selector-drift.md）：台账表落本节——选择器常量集中在 weibo_adapter.py 头部（classNode/tagNode/textEl/subBtn/userRealAuthVal/continueReportBtn/CAPTCHA×8/#file/#originalUrlTextEl/#extra_data）与 collector.py EXTRACT_JS（article/a[title]/a[href]/img.currentSrc）两处；漂移史记于本节，git log 不作台账。continueReportBtn 漂过一次（违法信息类 class_id=15 选完自动展开、按钮不可见，_expand_form 已先判第二阶段呈现再要求按钮，夹具 auto-expand 覆盖）。
+- 漂移拆分冒烟（#40）：replica 场景由笼统 selector-drift 拆为三——类不存在（selector-drift 删 classNode）、标签不存在（no-tags 删全部 tagNode，类列表保留）、展开按钮消失（no-continue 删 continueReportBtn 且不再降级）。真实路径上标签总数为 0 直接以 selector_drift 暂停队列（Halted，不做 pre_submit_error 重试）；浏览器层 fixture 同步注册 no-tags（app.py SCENARIOS + fixture.html #submit-report 改 id），断言错误能区分拒绝页（self_report/already_restricted）/选择器失效（selector_drift）/身份不一致（target-mismatch 类）。
+- 图片口径标注（#40）：真实模式只认 png/jpg/jpeg、单张 ≤10MB（evidence_fetch.MAX_EVIDENCE_BYTES/core REAL_IMAGE_SUFFIXES），10MB 是本地保守上限、标注「本地策略，非平台阈值」；平台公开发布口径单张 <20M 仅作参照，投诉表单附件上限未公开。不得对真实站点做探测式附件提交，只在正常逐条提交中顺带记录实际接受/拒绝。
+- 验证：全量 288 项通过（279 基线 +9 新增：ModelCacheTest 7 项、test_missing_tags_is_selector_drift、test_no_tags_fixture_pauses_queue；含既有 selector-drift/no-continue/continue-no-effect 冒烟），TEMP=D:/toolkit/artifacts/test-tmp，Chromium 149.0.7827.55。未做：多登录、限流排队、Ollama 预置、真实附件实测（均后置项，见 #34/#35 调研）。
+
 ## 11. 实施拆分与验收
 
 | 阶段 | 交付 | 验收 |

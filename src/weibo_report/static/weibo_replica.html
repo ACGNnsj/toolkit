@@ -68,6 +68,12 @@ textarea{width:100%;height:80px;margin:8px 0}
     var drift = document.querySelectorAll("li[node-type=classNode]");
     for (var d = 0; d < drift.length; d++) { drift[d].remove(); }
   }
+  if (scenario === "no-tags") {
+    // The class list renders but every specific reason is gone: the drift
+    // must be attributed to the tag stage, not blamed on the whole form.
+    var driftTags = document.querySelectorAll("li[node-type=tagNode]");
+    for (var td = 0; td < driftTags.length; td++) { driftTags[td].remove(); }
+  }
   if (scenario === "self-report") {
     document.getElementById("root").innerHTML =
       '<div class="mod-warp"><p>投诉失败</p><p>很遗憾，目前无法投诉自己</p></div>';

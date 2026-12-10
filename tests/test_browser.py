@@ -283,6 +283,14 @@ class BrowserFlowTest(unittest.TestCase):
         self.assertTrue(self.store.queue_paused())
         self.assertEqual(self.owner.click_count, 0)
 
+    def test_no_tags_fixture_pauses_queue(self):
+        self.start_app()
+        task_id = self.run_flow("no-tags")
+        expect(self.page.locator(f"#state-{task_id}")).to_have_text("failed", timeout=15000)
+        self.assertEqual(self.store.get_task(int(task_id)).error_code, "selector_drift")
+        self.assertTrue(self.store.queue_paused())
+        self.assertEqual(self.owner.click_count, 0)
+
     def test_unclickable_control_pauses_queue(self):
         self.start_app()
         task_id = self.run_flow("unclickable")

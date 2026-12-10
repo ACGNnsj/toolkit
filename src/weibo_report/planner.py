@@ -10,8 +10,10 @@ submitted without an explicit confirmation.
 
 import asyncio
 import json
+import hashlib
 import re
 import time
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -322,6 +324,61 @@ FALLBACK_NOTE = "已回退关键词规则"
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
 RETRY_ATTEMPTS = 2
 RETRY_BACKOFF_SECONDS = 2.0
+# Successful model verdicts are memoised for the life of the process: the
+# same post collected and then redrafted pays for one call, not two. The
+# cache key covers the model, the normalised own text, the rule table and
+# the configured default type, so a rules edit or a model switch can never
+# serve a stale verdict. Keyword fallbacks are deliberately never cached,
+# so a throttled post still asks the model again on the next run.
+MODEL_CACHE_LIMIT = 512
+_model_cache = {}
+_model_cache_lock = threading.Lock()
+
+
+def _rules_fingerprint(rules):
+    material = "\n".join(
+        "{0}|{1}|{2}|{3}|{4}".format(
+            rule.key,
+            rule.report_type,
+            ",".join(rule.keywords),
+            rule.explanation,
+            rule.weight,
+        )
+        for rule in rules
+    )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()[:16]
+
+
+def _model_cache_key(model, rules, fingerprint, default_type, text, repost_of):
+    body = own_text(text, repost_of)
+    return (model, fingerprint, default_type, hashlib.sha256(body.encode("utf-8")).hexdigest())
+
+
+def _model_cache_key_for(chat, config, rules, fingerprint, default_type, text, repost_of):
+    # The chat callable is part of the key: production shares llm.chat across
+    # collect and redraft requests, so verdicts carry over, while a fresh
+    # transport (or a test double) never inherits another transport's answer.
+    endpoint = getattr(config, "endpoint", "") or getattr(config, "base_url", "")
+    return _model_cache_key(
+        (chat, endpoint, getattr(config, "model", "")),
+        rules,
+        fingerprint,
+        default_type,
+        text,
+        repost_of,
+    )
+
+
+def _cache_get(key):
+    with _model_cache_lock:
+        return _model_cache.get(key)
+
+
+def _cache_put(key, proposal):
+    with _model_cache_lock:
+        if key not in _model_cache and len(_model_cache) >= MODEL_CACHE_LIMIT:
+            _model_cache.pop(next(iter(_model_cache)))
+        _model_cache[key] = proposal
 
 LLM_SYSTEM_PROMPT = """你是微博投诉理由的拟定助手。只做判断和填表，不评价作者，不推测动机。
 
@@ -399,6 +456,7 @@ class LlmPlanner:
             "declined": self.stats["declined"],
             "fallback": self.stats["fallback"],
             "retried": self.stats["retried"],
+            "cache_hits": self.stats.get("cache_hits", 0),
         }
 
     def prompt(self, text, repost_of=None):
@@ -419,6 +477,19 @@ class LlmPlanner:
             return propose_or_default(
                 text, self.rules, repost_of=repost_of, default_type=self.default_type
             )
+        key = _model_cache_key_for(
+            self._chat,
+            self.config,
+            self.rules,
+            _rules_fingerprint(self.rules),
+            self.default_type,
+            text,
+            repost_of,
+        )
+        cached = _cache_get(key)
+        if cached is not None:
+            self.stats["cache_hits"] = self.stats.get("cache_hits", 0) + 1
+            return cached
         try:
             proposal = self._read(self._reply(text, repost_of), text, repost_of)
         except (llm.LlmError, ValueError) as error:
@@ -426,6 +497,7 @@ class LlmPlanner:
             return self._fallback(
                 text, repost_of, "模型拟定失败（{0}）".format(_short(error))
             )
+        _cache_put(key, proposal)
         self.stats["drafted" if proposal.report_type else "declined"] += 1
         return proposal
 
