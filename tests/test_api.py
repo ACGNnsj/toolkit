@@ -207,6 +207,25 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(result["dismissed"], [])
         self.assertEqual(len(result["skipped"]), 1)
 
+    def test_state_lists_targets_and_collected_tasks_carry_target_id(self):
+        self.start_app()
+        status, state = self.request("GET", "/api/state")
+        self.assertEqual(status, 200)
+        self.assertIn("targets", state)
+        manual = self.import_one()
+        self.assertEqual(manual["target_id"], 1)
+        collected = self.store.import_collected(
+            "https://weibo.com/5890077522/TgtAbc12",
+            source_uid="5890077522",
+            source_text="测试正文",
+        )
+        self.assertEqual(collected.source_uid, "5890077522")
+        self.assertNotEqual(collected.target_id, 1)
+        status, state = self.request("GET", "/api/state")
+        by_uid = {t["uid"]: t for t in state["targets"]}
+        self.assertIn("5890077522", by_uid)
+        self.assertEqual(by_uid["5890077522"]["task_count"], 1)
+
     def test_csv_import_honors_url_header_and_deduplicates(self):
         self.start_app()
         status, result = self.post("/api/import", {

@@ -290,6 +290,30 @@ class CollectAccountTest(unittest.TestCase):
         self.assertEqual(submitter.calls, 1)
         self.assertTrue(store.queue_paused())
 
+    def test_same_post_for_two_targets_creates_two_tasks(self):
+        service, store, _ = self.make_service()
+        post = self.post("RuJDgqAIR", "赌博 下注平台")
+        first = asyncio.run(service.collect_account("5890077522", collector=FakeCollector([post])))
+        again = asyncio.run(service.collect_account("5890077522", collector=FakeCollector([post])))
+        self.assertEqual(first[0].id, again[0].id)
+        second_post = CollectedPost(
+            url="https://weibo.com/1234567890/RuJDgqAIR",
+            status_id="RuJDgqAIR",
+            published_at="2026-12-01T10:00:00+08:00",
+            text="赌博 下注平台",
+            repost_of=None,
+            author_uid="1234567890",
+            pics=(),
+        )
+        second = asyncio.run(service.collect_account("1234567890", collector=FakeCollector([second_post])))
+        self.assertEqual(len(store.list_tasks()), 2)
+        self.assertNotEqual(first[0].target_id, second[0].target_id)
+        targets = {t["uid"]: t for t in store.list_targets()}
+        self.assertIn("5890077522", targets)
+        self.assertIn("1234567890", targets)
+        self.assertEqual(targets["5890077522"]["task_count"], 1)
+        self.assertEqual(targets["1234567890"]["task_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

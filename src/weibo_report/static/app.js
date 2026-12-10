@@ -103,7 +103,10 @@ function visibleTasks() {
   const state = $('#state-filter').value;
   const emptyTypeOnly = $('#empty-type-only').checked;
   const hideTerminal = $('#hide-terminal').checked;
+  const targetSel = document.querySelector('#target-filter');
+  const target = targetSel ? targetSel.value : '';
   return current.tasks.filter((task) => {
+    if (target && String(task.target_id) !== target) return false;
     // An explicit state pick wins over folding: asking for "不举报" while
     // terminal rows are folded must still show them.
     if (state) {
@@ -117,8 +120,24 @@ function visibleTasks() {
   });
 }
 
+function renderTargetOptions() {
+  const sel = document.querySelector('#target-filter');
+  if (!sel) return;
+  const keep = sel.value;
+  const targets = (current && current.targets) || [];
+  const labelOf = (t) => {
+    const name = t.uid ? t.uid : '未登记';
+    const shown = (t.label || '').trim() ? t.label + '（' + name + '）' : name;
+    return shown + ' · ' + (t.task_count || 0) + ' 条';
+  };
+  sel.innerHTML = '<option value="">全部目标</option>' + targets.map((t) =>
+    '<option value="' + escapeHtml(String(t.id)) + '">' + escapeHtml(labelOf(t)) + '</option>').join('');
+  if (keep && targets.some((t) => String(t.id) === keep)) sel.value = keep;
+}
+
 async function refresh() {
   current = await api('/api/state');
+  renderTargetOptions();
   const shown = visibleTasks();
   $('#tasks').innerHTML = shown.map(taskHtml).join('') ||
     '<p>暂无任务' + (current.tasks.length ? '（已按筛选隐藏 ' + current.tasks.length + ' 条）' : '') + '</p>';
@@ -254,7 +273,7 @@ $('#run-button').addEventListener('click', () => action(async () => {
   }
 }));
 
-for (const selector of ['#state-filter', '#empty-type-only', '#hide-terminal']) {
+for (const selector of ['#state-filter', '#empty-type-only', '#hide-terminal', '#target-filter']) {
   $(selector).addEventListener('change', () => { refresh().catch((error) => { $('#error').textContent = error.message; }); });
 }
 

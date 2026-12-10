@@ -411,6 +411,7 @@ def create_app(service=None, owner=None, collector=None):
     def state():
         return {
             "tasks": [asdict(task) for task in service.store.list_tasks()],
+            "targets": service.store.list_targets(),
             "paused": service.store.queue_paused(),
             "last_submit_at": service.store.last_submit_at(),
             "interval_seconds": service.interval_seconds,

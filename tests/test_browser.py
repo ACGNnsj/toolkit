@@ -190,6 +190,37 @@ class BrowserFlowTest(unittest.TestCase):
         self.page.locator("#state-filter").select_option("dismissed")
         expect(self.page.locator(".task-card")).to_have_count(2)
 
+    def test_target_filter_narrows_cards_by_account(self):
+        self.start_app()
+        self.page.goto(self.base_url)
+        # Manual rows live on the unregistered target; a collected row
+        # for a real account carries that account as its target.
+        self.store.import_collected(
+            "https://weibo.com/5890077522/TgtAbc12",
+            source_uid="5890077522",
+            source_text="测试正文",
+        )
+        self.page.locator("#url-input").fill(
+            "https://weibo.com/123/AbC123?fixture=success"
+        )
+        self.page.locator("#import-button").click()
+        self.page.locator(".task-card").first.wait_for()
+        expect(self.page.locator(".task-card")).to_have_count(2)
+        options = self.page.locator("#target-filter option").all_inner_texts()
+        self.assertTrue(any("5890077522" in text for text in options), options)
+        target_value = None
+        for value in self.page.locator("#target-filter option").evaluate_all(
+            "els => els.map(el => el.value)"
+        ):
+            if value != "":
+                target_value = value
+                break
+        self.assertIsNotNone(target_value)
+        self.page.locator("#target-filter").select_option(target_value)
+        expect(self.page.locator(".task-card")).to_have_count(1)
+        self.page.locator("#target-filter").select_option("")
+        expect(self.page.locator(".task-card")).to_have_count(2)
+
     def test_no_receipt_ui_closure_does_not_resubmit(self):
         self.start_app()
         task_id = self.run_flow("no-receipt")

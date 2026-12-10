@@ -339,6 +339,16 @@ failed 分为两种：点击前失败（本地环境问题，如浏览器可执�
 - 待看图只能人工单条确认：/api/confirm-batch 跳过 needs_manual_review（仍 pending_review），前端 needsManualView 同步判待看图、accept 按 current.image_suffixes（真实模式含 webp）。
 - GET /api/collected-image/{task_id} 只服务数据根内取证图（URL evidence 仍 404）。
 - 验证：全量 274 项通过（250 基线 +24 新增），TEMP=D:/toolkit/artifacts/test-tmp，Chromium 149.0.7827.55。
+
+### 10.11 多目标登记实测（#37，2026-12-10）
+
+- schema v4：新增 `targets` 表（uid 唯一、label、days、enabled）与种子行 id=1（未登记）；`tasks.target_id` 外键回填 1，复合索引 (target_id, stable_id)。
+- `SQLiteStore.target_id_for(uid, days)` 按 uid 登记或复用；`list_targets()` 带任务计数。`import_collected` 按 (target_id, stable_id) 去重；`import_task`（手工导入，无账号上下文）仍全局去重，返回已有任务。
+- `collect_account` 开头登记目标并透传；`/api/state` 下发 `targets`；界面 `#target-filter` 原生下拉按目标过滤，与状态筛选、折叠终态独立组合（显式状态选择优先于折叠的口径不变）。
+- 真实库 v3→v4 对账：79 条任务（submitted 18/dismissed 60/failed 1）、attempts 24、events 364 不变，foreign_key_check 空、integrity_check ok，全部 target_id=1（未登记）。
+- 不做多登录：抓取与提交共用 data/session 登录态，换号需手工换登录态后重抓。
+- 验证：全量 277 项通过（274 基线 +3 新增：同帖双目标双任务、state 目标列表、界面按目标筛选），TEMP=D:/toolkit/artifacts/test-tmp，Chromium 149.0.7827.55。
+
 ## 11. 实施拆分与验收
 
 | 阶段 | 交付 | 验收 |

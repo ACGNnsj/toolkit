@@ -166,6 +166,7 @@ class Task:
     repost_of: str | None = None
     proposal_confidence: str | None = None
     proposal_notes: str | None = None
+    target_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -294,6 +295,28 @@ CREATE TABLE tasks_v3 (
 );
 """
 
+# Version 4 adds the multi-target registry. Tasks keep the target they were
+# collected for; manual imports stay with the fallback target (id 1). The
+# queue gate stays global because risk control counts the login account,
+# not the collected target.
+SCHEMA_V4 = """
+CREATE TABLE IF NOT EXISTS targets (
+    id INTEGER PRIMARY KEY,
+    uid TEXT NOT NULL UNIQUE,
+    label TEXT NOT NULL DEFAULT '',
+    days INTEGER NOT NULL DEFAULT 90,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+INSERT OR IGNORE INTO targets(id, uid, label, days, enabled, created_at)
+VALUES(1, '', '未登记', 90, 1, '');
+CREATE INDEX IF NOT EXISTS targets_enabled_idx ON targets(enabled);
+ALTER TABLE tasks ADD COLUMN target_id INTEGER REFERENCES targets(id);
+UPDATE tasks SET target_id = 1 WHERE target_id IS NULL;
+CREATE INDEX IF NOT EXISTS tasks_target_idx ON tasks(target_id);
+CREATE INDEX IF NOT EXISTS tasks_target_stable_idx ON tasks(target_id, stable_id);
+"""
+
 
 class SQLiteStore:
     def __init__(self, db_path, clock=utc_now):
@@ -341,8 +364,23 @@ class SQLiteStore:
                         "INSERT INTO schema_migrations(version, applied_at) VALUES(2, ?)",
                         (self.clock(),),
                     )
+                # v4 must run after the v3 rebuild: it adds target_id to the
+                # rebuilt table, so it cannot go before _migrate_v3.
+                need_v4 = 4 not in applied
             if 3 not in applied:
                 self._migrate_v3()
+            with self._lock:
+                with self._connection(immediate=True) as conn:
+                    applied_now = {
+                        row[0]
+                        for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
+                    }
+                    if need_v4 and 4 not in applied_now:
+                        self._apply(conn, SCHEMA_V4)
+                        conn.execute(
+                            "INSERT INTO schema_migrations(version, applied_at) VALUES(4, ?)",
+                            (self.clock(),),
+                        )
 
     def _migrate_v3(self) -> None:
         """Rebuild the tasks table so the state CHECK accepts 'dismissed'.
@@ -453,8 +491,8 @@ class SQLiteStore:
             cursor = conn.execute(
                 """INSERT INTO tasks(
                     original_url, stable_id, canonical_url, report_type,
-                    explanation, evidence, material_hash, state, created_at, updated_at
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, 'pending_review', ?, ?)""",
+                    explanation, evidence, material_hash, state, created_at, updated_at, target_id
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, 'pending_review', ?, ?, ?)""",
                 (
                     original_url,
                     target.stable_id if target else None,
@@ -465,6 +503,7 @@ class SQLiteStore:
                     material_hash(report_type, explanation, evidence),
                     now,
                     now,
+                    1,
                 ),
             )
             task_id = cursor.lastrowid
@@ -488,6 +527,7 @@ class SQLiteStore:
         repost_of: str | None = None,
         proposal_confidence: str | None = None,
         proposal_notes: str | None = None,
+        target_id: int | None = None,
     ) -> Task:
         """Insert one collected post as a review task, deduplicating by status id."""
         original_url = original_url.strip()
@@ -500,9 +540,11 @@ class SQLiteStore:
         if target is None:
             raise MaterialError("collected post URL is not a weibo post")
         with self._lock, self._connection(immediate=True) as conn:
+            if target_id is None:
+                target_id = self._resolve_target_id_locked(conn, str(source_uid or ""), None)
             row = conn.execute(
-                "SELECT * FROM tasks WHERE stable_id = ? ORDER BY id DESC LIMIT 1",
-                (target.stable_id,),
+                "SELECT * FROM tasks WHERE target_id = ? AND stable_id = ? ORDER BY id DESC LIMIT 1",
+                (target_id, target.stable_id),
             ).fetchone()
             if row is not None:
                 return Task(**dict(row))
@@ -512,9 +554,9 @@ class SQLiteStore:
                 """INSERT INTO tasks(
                     original_url, stable_id, canonical_url, report_type,
                     explanation, evidence, material_hash, state, created_at, updated_at,
-                    source_uid, published_at, source_text, repost_of,
+                    source_uid, published_at, source_text, repost_of, target_id,
                     proposal_confidence, proposal_notes
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, 'pending_review', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                ) VALUES(?, ?, ?, ?, ?, ?, ?, 'pending_review', ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     original_url,
                     target.stable_id,
@@ -529,6 +571,7 @@ class SQLiteStore:
                     published_at,
                     source_text,
                     repost_of,
+                    target_id,
                     proposal_confidence,
                     proposal_notes,
                 ),
@@ -595,6 +638,59 @@ class SQLiteStore:
         with self._connection() as conn:
             rows = conn.execute("SELECT * FROM tasks ORDER BY id").fetchall()
             return [Task(**dict(row)) for row in rows]
+
+    # --- multi-target registry (v4) ---
+    def _resolve_target_id_locked(self, conn, uid: str, days) -> int:
+        """Return the target id for uid, creating the row when unseen.
+
+        uid must already be validated by the caller (collector.resolve_uid).
+        An empty uid maps to the fallback target 1 and never creates a row.
+        """
+        uid = str(uid or "").strip()
+        if not uid:
+            return 1
+        row = conn.execute(
+            "SELECT id FROM targets WHERE uid = ?", (uid,)
+        ).fetchone()
+        if row is not None:
+            return int(row[0])
+        conn.execute(
+            "INSERT INTO targets(uid, label, days, enabled, created_at) VALUES(?, '', ?, 1, ?)",
+            (uid, int(days) if days else 90, self.clock()),
+        )
+        return int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+
+    def list_targets(self) -> list[dict]:
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT t.id, t.uid, t.label, t.days, t.enabled, t.created_at, "
+                "(SELECT COUNT(*) FROM tasks k WHERE k.target_id = t.id) AS task_count "
+                "FROM targets t ORDER BY t.id"
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def target_id_for(self, uid: str, days: int = 90) -> int:
+        """Register (or look up) a collection target and return its id."""
+        with self._lock, self._connection(immediate=True) as conn:
+            return self._resolve_target_id_locked(conn, str(uid or ""), days)
+
+    def register_target(self, uid: str, days: int = 90, label: str = "") -> dict:
+        uid = str(uid or "").strip()
+        if not uid:
+            raise MaterialError("target uid is required")
+        with self._lock, self._connection(immediate=True) as conn:
+            row = conn.execute(
+                "SELECT id, uid, label, days, enabled, created_at FROM targets WHERE uid = ?",
+                (uid,),
+            ).fetchone()
+            if row is not None:
+                return dict(row)
+            conn.execute(
+                "INSERT INTO targets(uid, label, days, enabled, created_at) VALUES(?, ?, ?, 1, ?)",
+                (uid, str(label or ""), int(days), self.clock()),
+            )
+            tid = int(conn.execute("SELECT last_insert_rowid()").fetchone()[0])
+        return self.list_targets()[[t["id"] for t in self.list_targets()].index(tid)]
 
     def update_material(
         self,
@@ -1201,6 +1297,7 @@ class ReportService:
     ) -> list[Task]:
         """Collect one account's posts inside the window and queue them for review."""
         posts = await collector.collect(account, days=days)
+        target_id = self.store.target_id_for(str(account or ""), days)
         tasks = []
         for post in posts:
             proposal = None
@@ -1277,6 +1374,7 @@ class ReportService:
                 published_at=post.published_at,
                 source_text=post.text,
                 repost_of=post.repost_of,
+                target_id=target_id,
                 proposal_confidence=proposal.confidence if proposal else None,
                 proposal_notes=_proposal_notes(proposal),
             )
