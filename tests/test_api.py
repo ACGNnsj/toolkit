@@ -209,6 +209,54 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(result["dismissed"], [])
         self.assertEqual(len(result["skipped"]), 1)
 
+    def test_archive_terminal_and_unarchive_via_api(self):
+        self.start_app(outcomes=[SubmissionResult("submitted", receipt_id="FAKE-001")])
+        task = self.import_one("ArchApi1")
+        # A live task cannot be folded away before it is decided.
+        status, _ = self.post("/api/archive", {"task_id": task["id"], "note": "结清"})
+        self.assertEqual(status, 409)
+        self.confirm(task)
+        status, submitted = self.post("/api/execute", {"task_id": task["id"]})
+        self.assertEqual(status, 200)
+        self.assertEqual(submitted["state"], "submitted")
+        status, archived = self.post("/api/archive", {"task_id": task["id"], "note": "本轮已结清"})
+        self.assertEqual(status, 200)
+        self.assertEqual(archived["state"], "submitted")
+        self.assertTrue(archived["archived_at"])
+        status, _ = self.post("/api/archive", {"task_id": task["id"], "note": "重复归档"})
+        self.assertEqual(status, 409)
+        status, restored = self.post("/api/unarchive", {"task_id": task["id"], "note": "需要复查回执"})
+        self.assertEqual(status, 200)
+        self.assertEqual(restored["state"], "submitted")
+        self.assertIsNone(restored["archived_at"])
+        status, state = self.request("GET", "/api/state")
+        self.assertEqual(status, 200)
+        self.assertIsNone(state["tasks"][0]["archived_at"])
+
+    def test_archive_batch_skips_unknown_and_live_via_api(self):
+        self.start_app(outcomes=[SubmissionResult("submitted", receipt_id="FAKE-001")])
+        done = self.import_one("ArchBat1")
+        self.confirm(done)
+        status, _ = self.post("/api/execute", {"task_id": done["id"]})
+        self.assertEqual(status, 200)
+        live = self.import_one("ArchBat2")
+        blank = self.post("/api/archive-batch", {"task_ids": [done["id"]], "note": "   "})
+        self.assertEqual(blank[0], 200)
+        self.assertEqual(blank[1]["archived"], [])
+        self.assertEqual(len(blank[1]["skipped"]), 1)
+        status, result = self.post(
+            "/api/archive-batch",
+            {"task_ids": [done["id"], live["id"], 999999], "note": "本轮结清"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual([row["id"] for row in result["archived"]], [done["id"]])
+        self.assertTrue(result["archived"][0]["archived_at"])
+        self.assertEqual(
+            {row["task_id"]: row["reason"] for row in result["skipped"]},
+            {live["id"]: "not_terminal", 999999: "not_found"},
+        )
+        self.assertIsNone(self.store.get_task(live["id"]).archived_at)
+
     def test_state_lists_targets_and_collected_tasks_carry_target_id(self):
         self.start_app()
         status, state = self.request("GET", "/api/state")
@@ -1163,8 +1211,9 @@ class ExportSnapshotTest(unittest.TestCase):
         )
         status, snapshot = self.test_case.request("GET", "/api/export.json")
         self.assertEqual(status, 200)
-        self.assertEqual(snapshot["schema_version"], 4)
+        self.assertEqual(snapshot["schema_version"], 5)
         self.assertEqual(len(snapshot["tasks"]), 1)
+        self.assertIn("archived_at", snapshot["tasks"][0])
         self.assertEqual(snapshot["tasks"][0]["explanation"], '说明含\"引号\"与\n换行')
         self.assertGreaterEqual(len(snapshot["task_events"]), 2)
         self.assertEqual(snapshot["submission_attempts"], [])
@@ -1184,7 +1233,8 @@ class ExportSnapshotTest(unittest.TestCase):
         self.assertEqual(snapshot["tasks"], [])
         self.assertTrue(all(e["event_type"].startswith("queue_") for e in snapshot["task_events"]))
         self.assertEqual(snapshot["submission_attempts"], [])
-        self.assertEqual(snapshot["schema_version"], 4)
+        self.assertEqual(snapshot["schema_version"], 5)
         status, payload = self.test_case.request("GET", "/api/export.csv")
         self.assertEqual(status, 200)
         self.assertEqual(payload["csv"].splitlines()[0][:2], "id")
+        self.assertIn("archived_at", payload["csv"].splitlines()[0])

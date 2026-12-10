@@ -190,6 +190,27 @@ class BrowserFlowTest(unittest.TestCase):
         self.page.locator("#state-filter").select_option("dismissed")
         expect(self.page.locator(".task-card")).to_have_count(2)
 
+    def test_archive_filter_folds_and_restores_finished_rows(self):
+        self.start_app()
+        # The batch asks for confirmation, like dismiss-batch does.
+        self.page.on("dialog", lambda dialog: dialog.accept())
+        task_id = self.run_flow("success")
+        expect(self.page.locator(f"#state-{task_id}")).to_have_text("submitted", timeout=15000)
+        # The default view hides archived rows, so archiving folds the card.
+        self.page.locator(f"#archive-reason-{task_id}").fill("本轮已结清")
+        self.page.locator(f"#archive-{task_id}").click()
+        expect(self.page.locator(".task-card")).to_have_count(0)
+        # The archived view still shows the row with its stamp, and the
+        # same reason box brings it back to the active view.
+        self.page.locator("#archive-filter").select_option("archived")
+        expect(self.page.locator(".task-card")).to_have_count(1)
+        expect(self.page.locator(f"#archived-at-{task_id}")).to_contain_text("已归档", timeout=15000)
+        self.page.locator(f"#archive-reason-{task_id}").fill("需要复查回执")
+        self.page.locator(f"#unarchive-{task_id}").click()
+        self.page.locator("#archive-filter").select_option("active")
+        expect(self.page.locator(".task-card")).to_have_count(1)
+        expect(self.page.locator(f"#state-{task_id}")).to_have_text("submitted")
+
     def test_target_filter_narrows_cards_by_account(self):
         self.start_app()
         self.page.goto(self.base_url)

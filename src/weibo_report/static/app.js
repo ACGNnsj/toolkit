@@ -41,7 +41,7 @@ function acceptAttr() {
 function taskHtml(task) {
   const id = task.id;
   const editable = task.state === 'pending_review';
-  const terminal = ['submitted', 'failed', 'unknown'].includes(task.state);
+  const terminal = TERMINAL_STATES.includes(task.state);
   const canUnlock = terminal && (task.state !== 'unknown' || task.unknown_reviewed_at);
   const confidence = task.proposal_confidence || '';
   const source = task.source_text
@@ -75,6 +75,13 @@ function taskHtml(task) {
       '<p class="meta">不举报理由：' + escapeHtml(task.dismiss_reason || '未记录') + '</p>' +
       '<label>恢复理由 <textarea id="reopen-reason-' + id + '"></textarea></label>' +
       '<button id="reopen-dismissed-' + id + '" data-action="reopen-dismissed" data-id="' + id + '" type="button">恢复为待审</button>' : '') +
+    (TERMINAL_STATES.includes(task.state) ?
+      (task.archived_at ?
+        '<p class="meta" id="archived-at-' + id + '">已归档：' + escapeHtml(task.archived_at) + '</p>' +
+        '<label>取消归档理由 <textarea id="archive-reason-' + id + '"></textarea></label>' +
+        '<button id="unarchive-' + id + '" data-action="unarchive" data-id="' + id + '" type="button">取消归档，恢复显示</button>' :
+        '<label>归档理由 <textarea id="archive-reason-' + id + '"></textarea></label>' +
+        '<button id="archive-' + id + '" data-action="archive" data-id="' + id + '" type="button">归档折叠（不删行）</button>') : '') +
     (task.state === 'confirmed' ?
       '<button id="execute-' + id + '" data-action="execute" data-id="' + id + '" type="button">执行当前一条</button>' : '') +
     (terminal ?
@@ -105,7 +112,11 @@ function visibleTasks() {
   const hideTerminal = $('#hide-terminal').checked;
   const targetSel = document.querySelector('#target-filter');
   const target = targetSel ? targetSel.value : '';
+  const archiveSel = document.querySelector('#archive-filter');
+  const archive = archiveSel ? archiveSel.value : 'active';
   return current.tasks.filter((task) => {
+    if (archive === 'active' && task.archived_at) return false;
+    if (archive === 'archived' && !task.archived_at) return false;
     if (target && String(task.target_id) !== target) return false;
     // An explicit state pick wins over folding: asking for "不举报" while
     // terminal rows are folded must still show them.
@@ -273,7 +284,7 @@ $('#run-button').addEventListener('click', () => action(async () => {
   }
 }));
 
-for (const selector of ['#state-filter', '#empty-type-only', '#hide-terminal', '#target-filter']) {
+for (const selector of ['#state-filter', '#empty-type-only', '#hide-terminal', '#target-filter', '#archive-filter']) {
   $(selector).addEventListener('change', () => { refresh().catch((error) => { $('#error').textContent = error.message; }); });
 }
 
@@ -292,6 +303,24 @@ $('#dismiss-batch-button').addEventListener('click', () => action(async () => {
   const result = await api('/api/dismiss-batch', { task_ids: targets.map((task) => task.id), note });
   $('#filter-status').textContent =
     '已标记 ' + result.dismissed.length + ' 条，跳过 ' + result.skipped.length + ' 条';
+}));
+
+
+$('#archive-batch-button').addEventListener('click', () => action(async () => {
+  const targets = visibleTasks().filter((task) => TERMINAL_STATES.includes(task.state) && !task.archived_at);
+  const note = $('#archive-batch-reason').value.trim();
+  if (!targets.length) {
+    $('#filter-status').textContent = '当前筛选里没有可归档的终态任务';
+    return;
+  }
+  if (!note) {
+    $('#filter-status').textContent = '批量归档必须填写理由';
+    return;
+  }
+  if (!confirm('把当前筛选里的 ' + targets.length + ' 条终态任务归档折叠？理由：' + note)) return;
+  const result = await api('/api/archive-batch', { task_ids: targets.map((task) => task.id), note });
+  $('#filter-status').textContent =
+    '已归档 ' + result.archived.length + ' 条，跳过 ' + result.skipped.length + ' 条';
 }));
 
 $('#pause-toggle').addEventListener('click', () => action(async () => {
@@ -343,6 +372,10 @@ $('#tasks').addEventListener('click', (event) => {
         task_id: id,
         note: $('#unknown-note-' + id).value,
       });
+    } else if (button.dataset.action === 'archive') {
+      await api('/api/archive', { task_id: id, note: $('#archive-reason-' + id).value });
+    } else if (button.dataset.action === 'unarchive') {
+      await api('/api/unarchive', { task_id: id, note: $('#archive-reason-' + id).value });
     } else if (button.dataset.action === 'unlock') {
       await api('/api/unlock', {
         task_id: id,

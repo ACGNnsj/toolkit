@@ -357,6 +357,14 @@ failed 分为两种：点击前失败（本地环境问题，如浏览器可执�
 - 图片口径标注（#40）：真实模式只认 png/jpg/jpeg、单张 ≤10MB（evidence_fetch.MAX_EVIDENCE_BYTES/core REAL_IMAGE_SUFFIXES），10MB 是本地保守上限、标注「本地策略，非平台阈值」；平台公开发布口径单张 <20M 仅作参照，投诉表单附件上限未公开。不得对真实站点做探测式附件提交，只在正常逐条提交中顺带记录实际接受/拒绝。
 - 验证：全量 288 项通过（279 基线 +9 新增：ModelCacheTest 7 项、test_missing_tags_is_selector_drift、test_no_tags_fixture_pauses_queue；含既有 selector-drift/no-continue/continue-no-effect 冒烟），TEMP=D:/toolkit/artifacts/test-tmp，Chromium 149.0.7827.55。未做：多登录、限流排队、Ollama 预置、真实附件实测（均后置项，见 #34/#35 调研）。
 
+### 10.13 软归档折叠：终态时间戳、默认隐藏、可逆（2026-12-10）
+
+- 软归档只加列不删行：schema v5 给 `tasks` 加 `archived_at TEXT` 与索引 `tasks_archived_idx`，不改状态机 CHECK（`src/weibo_report/core.py` SCHEMA_V5）。归档是叠加在终态上的折叠标记，任务状态、回执与全部审计行原样保留；与 v3 的 `dismissed`（仍在工作流内、尚可恢复待审）分工明确：dismissed 管「决定不举报」，archived_at 管「已终态、从眼前收起」。
+- 门禁：仅 `submitted`/`failed`/`unknown`/`dismissed` 四终态可归档，`pending_review`/`confirmed`/`submitting` 归档抛 `InvalidTransition`（「only a finished task can be archived」），活任务绝不从眼前消失；归档与取消归档都必须填理由（空理由 `MaterialError`），理由进 `task_events` 的 `archived`/`unarchived` 事件；重复归档/未归档取消同样拒绝。取消归档只清时间戳，不改状态。
+- 接口：`POST /api/archive`、`POST /api/unarchive`（单条，`required_task_id` 校验）、`POST /api/archive-batch`（逐条独立，空理由整批跳过并报 `archive_reason_required`，未知条目报 `not_found`，非终态报 `not_terminal`，`src/weibo_report/app.py`）。导出同步：`export_snapshot` 的 `schema_version` 升至 5，JSON 任务行与 CSV 列（`TASK_CSV_COLUMNS` 新增 `archived_at`，置于 `submitted_at` 之后）都带该列。
+- 界面：队列区新增 `#archive-filter` 下拉（默认「未归档」，可选「全部（含已归档）」「仅已归档」），与状态筛选、目标筛选、折叠终态独立组合（`app.js visibleTasks` 先过归档再过其余）；每张终态卡带归档理由框与按钮，已归档显示「已归档：<时间>」并可取消归档；批量归档只取当前筛选内的终态未归档条目，`confirm` 后调 `/api/archive-batch`，结果写 `#filter-status`。终态判定统一走 `TERMINAL_STATES`（含 dismissed），不再单列 submitted/failed/unknown。
+- 验证：全量 293 项通过（288 基线 +5 新增：core 软归档 2 项、API 单条/批量 2 项、浏览器折叠恢复 1 项；连带导出断言改 schema_version=5 并断言 archived_at 列存在），TEMP=D:/toolkit/artifacts/test-tmp，Chromium 149.0.7827.55。未做：真实库批量归档的运营动作、按时间自动归档（都留给操作者逐批决定）。
+
 ## 11. 实施拆分与验收
 
 | 阶段 | 交付 | 验收 |

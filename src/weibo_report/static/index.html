@@ -53,6 +53,15 @@
       </label>
       <label>批量不举报理由 <input id="dismiss-batch-reason" type="text" placeholder="如：仅转发媒体新闻，无可投诉内容"></label>
       <button id="dismiss-batch-button" type="button">批量标记不举报（当前筛选）</button>
+      <label>归档
+        <select id="archive-filter">
+          <option value="active" selected>未归档</option>
+          <option value="all">全部（含已归档）</option>
+          <option value="archived">仅已归档</option>
+        </select>
+      </label>
+      <label>批量归档理由 <input id="archive-batch-reason" type="text" placeholder="如：本轮已结清"></label>
+      <button id="archive-batch-button" type="button">批量归档已终态（当前筛选）</button>
       <span id="filter-status" role="status"></span>
       <span id="redraft-status" role="status"></span>
       <button id="run-button" type="button">批量提交已确认</button>

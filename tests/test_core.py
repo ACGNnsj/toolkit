@@ -151,7 +151,7 @@ class StoreTestMixin:
             )
             self.assertEqual(
                 conn.execute("SELECT version FROM schema_migrations").fetchall(),
-                [(1,), (2,), (3,), (4,)],
+                [(1,), (2,), (3,), (4,), (5,)],
             )
             self.assertEqual(
                 conn.execute("SELECT paused FROM queue WHERE id = 1").fetchone(),
@@ -401,6 +401,47 @@ class StateMachineTest(unittest.TestCase):
         reopened = self.store.reopen_dismissed(task.id, "重新核对后恢复待审")
         self.assertEqual(reopened.state, "pending_review")
         self.assertIsNone(reopened.dismiss_reason)
+
+    def test_archive_is_a_soft_terminal_fold_only(self):
+        # Archiving only stamps a finished row; it never deletes the row,
+        # never changes state, and never lets a live task vanish from work.
+        pending = self.task_in_state("pending_review")
+        with self.assertRaises(InvalidTransition):
+            self.store.archive(pending.id, "归档理由")
+        self.assertIsNone(self.store.get_task(pending.id).archived_at)
+        confirmed = self.task_in_state("confirmed")
+        with self.assertRaises(InvalidTransition):
+            self.store.archive(confirmed.id, "归档理由")
+        submitted = self.task_in_state("submitted")
+        archived = self.store.archive(submitted.id, "  本轮已结清  ")
+        self.assertEqual(archived.state, "submitted")
+        self.assertTrue(archived.archived_at)
+        with self.assertRaises(InvalidTransition):
+            self.store.archive(submitted.id, "重复归档")
+        restored = self.store.unarchive(submitted.id, "需要复查回执")
+        self.assertIsNone(restored.archived_at)
+        self.assertEqual(restored.state, "submitted")
+        with self.assertRaises(InvalidTransition):
+            self.store.unarchive(submitted.id, "重复取消")
+        with self.assertRaises(MaterialError):
+            self.store.archive(self.task_in_state("failed").id, "   ")
+        events = [row["event_type"] for row in self.store.list_events(submitted.id)]
+        self.assertIn("archived", events)
+        self.assertIn("unarchived", events)
+
+    def test_archive_batch_skips_live_and_unknown_rows(self):
+        done = self.task_in_state("submitted")
+        called_off = self.task_in_state("pending_review")
+        called_off = self.store.dismiss(called_off.id, "只是转发媒体新闻，无可投诉内容")
+        live = self.task_in_state("pending_review")
+        result = self.store.archive_many([done.id, called_off.id, live.id, 999999], "结清")
+        self.assertEqual([row.id for row in result["archived"]], [done.id, called_off.id])
+        self.assertEqual(
+            {row["task_id"]: row["reason"] for row in result["skipped"]},
+            {live.id: "not_terminal", 999999: "not_found"},
+        )
+        self.assertTrue(all(row.archived_at for row in result["archived"]))
+        self.assertIsNone(self.store.get_task(live.id).archived_at)
 
     def test_confirmation_is_bound_to_the_reviewed_material(self):
         task = self.import_task()

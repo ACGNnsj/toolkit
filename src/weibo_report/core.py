@@ -167,6 +167,7 @@ class Task:
     proposal_confidence: str | None = None
     proposal_notes: str | None = None
     target_id: int | None = None
+    archived_at: str | None = None
 
 
 @dataclass(frozen=True)
@@ -317,6 +318,14 @@ CREATE INDEX IF NOT EXISTS tasks_target_idx ON tasks(target_id);
 CREATE INDEX IF NOT EXISTS tasks_target_stable_idx ON tasks(target_id, stable_id);
 """
 
+# Version 5 adds a soft fold: archived_at stamps a finished task so the
+# queue can hide it without deleting the row or touching the state machine.
+# Only terminal rows may carry the stamp; the reason lives in task_events.
+SCHEMA_V5 = """
+ALTER TABLE tasks ADD COLUMN archived_at TEXT;
+CREATE INDEX IF NOT EXISTS tasks_archived_idx ON tasks(archived_at);
+"""
+
 
 class SQLiteStore:
     def __init__(self, db_path, clock=utc_now):
@@ -367,6 +376,9 @@ class SQLiteStore:
                 # v4 must run after the v3 rebuild: it adds target_id to the
                 # rebuilt table, so it cannot go before _migrate_v3.
                 need_v4 = 4 not in applied
+                # v5 only adds a nullable stamp, so it runs in this same
+                # transaction right after v4 settles.
+                need_v5 = 5 not in applied
             if 3 not in applied:
                 self._migrate_v3()
             with self._lock:
@@ -379,6 +391,12 @@ class SQLiteStore:
                         self._apply(conn, SCHEMA_V4)
                         conn.execute(
                             "INSERT INTO schema_migrations(version, applied_at) VALUES(4, ?)",
+                            (self.clock(),),
+                        )
+                    if need_v5 and 5 not in applied_now:
+                        self._apply(conn, SCHEMA_V5)
+                        conn.execute(
+                            "INSERT INTO schema_migrations(version, applied_at) VALUES(5, ?)",
                             (self.clock(),),
                         )
 
@@ -1096,6 +1114,71 @@ class SQLiteStore:
             self._event(conn, task_id, "reopened_from_dismissed", {"note": note})
             return self._get(conn, task_id)
 
+    ARCHIVABLE_STATES = frozenset({"submitted", "failed", "unknown", "dismissed"})
+
+    def archive(self, task_id: int, note: str) -> Task:
+        """Stamp a finished task as folded away; the row and state stay."""
+        note = (note or "").strip()
+        if not note:
+            raise MaterialError("an archive reason is required")
+        with self._lock, self._connection() as conn:
+            task = self._get(conn, task_id)
+            if task.state not in self.ARCHIVABLE_STATES:
+                raise InvalidTransition("only a finished task can be archived")
+            if task.archived_at:
+                raise InvalidTransition("task is already archived")
+            now = self.clock()
+            conn.execute(
+                "UPDATE tasks SET archived_at = ?, updated_at = ? WHERE id = ?",
+                (now, now, task_id),
+            )
+            self._event(conn, task_id, "archived", {"note": note})
+            return self._get(conn, task_id)
+
+    def unarchive(self, task_id: int, note: str) -> Task:
+        """Clear the fold stamp so a finished task is visible again."""
+        note = (note or "").strip()
+        if not note:
+            raise MaterialError("an unarchive reason is required")
+        with self._lock, self._connection() as conn:
+            task = self._get(conn, task_id)
+            if not task.archived_at:
+                raise InvalidTransition("task is not archived")
+            now = self.clock()
+            conn.execute(
+                "UPDATE tasks SET archived_at = NULL, updated_at = ? WHERE id = ?",
+                (now, task_id),
+            )
+            self._event(conn, task_id, "unarchived", {"note": note})
+            return self._get(conn, task_id)
+
+    def archive_many(self, task_ids, note: str) -> dict:
+        """Archive rows independently so one bad id never sinks the batch."""
+        note = (note or "").strip()
+        if not note:
+            return {
+                "archived": [],
+                "skipped": [
+                    {"task_id": task_id, "reason": "archive_reason_required"}
+                    for task_id in task_ids
+                ],
+            }
+        archived = []
+        skipped = []
+        for task_id in task_ids:
+            try:
+                archived.append(self.archive(task_id, note))
+            except DomainError as error:
+                if str(error) == f"task not found: {task_id}":
+                    reason = "not_found"
+                elif str(error) == "only a finished task can be archived":
+                    reason = "not_terminal"
+                else:
+                    reason = str(error)
+                skipped.append({"task_id": task_id, "reason": reason})
+        return {"archived": archived, "skipped": skipped}
+
+
     def unlock_repeat(
         self,
         task_id: int,
@@ -1444,6 +1527,18 @@ class ReportService:
     def reopen_dismissed(self, task_id: int, note: str = "") -> Task:
         """Undo a call-off so the task is reviewed again."""
         return self.store.reopen_dismissed(task_id, note)
+
+    def archive(self, task_id: int, note: str = "") -> Task:
+        """Fold a finished task out of the active queue; the row stays."""
+        return self.store.archive(task_id, note)
+
+    def unarchive(self, task_id: int, note: str = "") -> Task:
+        """Bring a folded task back into the active queue."""
+        return self.store.unarchive(task_id, note)
+
+    def archive_many(self, task_ids, note: str = "") -> dict:
+        """Fold several finished tasks at once, skipping the rest."""
+        return self.store.archive_many(task_ids, note)
 
     def unlock_repeat(
         self,

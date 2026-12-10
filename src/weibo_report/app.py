@@ -471,8 +471,8 @@ def create_app(service=None, owner=None, collector=None):
         "source_uid", "published_at", "source_text", "repost_of",
         "proposal_confidence", "proposal_notes", "previous_task_id",
         "unlock_reason", "receipt_id", "error_code", "evidence_image",
-        "dismiss_reason", "unknown_reviewed_at", "submitted_at", "created_at",
-        "updated_at",
+        "dismiss_reason", "unknown_reviewed_at", "submitted_at", "archived_at",
+        "created_at", "updated_at",
     ]
 
     @app.get("/api/export.json")
@@ -717,6 +717,36 @@ def create_app(service=None, owner=None, collector=None):
             service.reopen_dismissed(
                 required_task_id(body), note=str(body.get("note", ""))
             )
+        )
+
+
+    @app.post("/api/archive")
+    async def archive(body=Body(...)):
+        """Fold a finished task out of the active queue, with a reason."""
+        return asdict(
+            service.archive(required_task_id(body), note=str(body.get("note", "")))
+        )
+
+    @app.post("/api/archive-batch")
+    async def archive_batch(body=Body(...)):
+        """Fold several finished tasks at once with one shared reason."""
+        body = required_object(body)
+        raw_ids = body.get("task_ids")
+        if not isinstance(raw_ids, list) or not raw_ids:
+            raise DomainError("task_ids must be a non-empty list")
+        if any(type(value) is not int or value <= 0 for value in raw_ids):
+            raise DomainError("task_ids must contain positive integers")
+        result = service.archive_many(raw_ids, note=str(body.get("note", "")))
+        return {
+            "archived": [asdict(task) for task in result["archived"]],
+            "skipped": result["skipped"],
+        }
+
+    @app.post("/api/unarchive")
+    async def unarchive(body=Body(...)):
+        """Bring a folded task back into the active queue, with a reason."""
+        return asdict(
+            service.unarchive(required_task_id(body), note=str(body.get("note", "")))
         )
 
     @app.post("/api/unlock")
