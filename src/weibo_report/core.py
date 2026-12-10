@@ -634,6 +634,38 @@ class SQLiteStore:
             )
             return self._get(conn, task_id)
 
+    def export_snapshot(self) -> dict:
+        """Read-only full ledger export: four tables plus queue, no writes."""
+        with self._connection() as conn:
+            tasks = [dict(r) for r in conn.execute("SELECT * FROM tasks ORDER BY id")]
+            attempts = [
+                dict(r)
+                for r in conn.execute("SELECT * FROM submission_attempts ORDER BY id")
+            ]
+            events = [
+                {**dict(r), "details": json.loads(r["details_json"])}
+                for r in conn.execute("SELECT * FROM task_events ORDER BY id")
+            ]
+            for event in events:
+                event.pop("details_json", None)
+            queue_row = conn.execute(
+                "SELECT paused, last_submit_at FROM queue WHERE id = 1"
+            ).fetchone()
+            schema_version = conn.execute(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations"
+            ).fetchone()[0]
+        return {
+            "schema_version": int(schema_version),
+            "exported_at": self.clock(),
+            "tasks": tasks,
+            "submission_attempts": attempts,
+            "task_events": events,
+            "queue": {
+                "paused": bool(queue_row[0]) if queue_row else False,
+                "last_submit_at": queue_row[1] if queue_row else None,
+            },
+        }
+
     def list_tasks(self) -> list[Task]:
         with self._connection() as conn:
             rows = conn.execute("SELECT * FROM tasks ORDER BY id").fetchall()

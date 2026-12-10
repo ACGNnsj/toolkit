@@ -1,3 +1,4 @@
+import csv
 import json
 import os
 import sys
@@ -7,6 +8,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from io import StringIO
 from pathlib import Path
 from unittest import mock
 
@@ -1134,3 +1136,55 @@ class ManualReviewBatchTest(unittest.TestCase):
         )
         status, _ = self.test_case.request('GET', f'/api/collected-image/{link_task.id}')
         self.assertEqual(status, 404)
+
+
+class ExportSnapshotTest(unittest.TestCase):
+    def setUp(self):
+        self.test_case = ApiTest()
+        self.test_case.setUp()
+
+    def tearDown(self):
+        self.test_case.tearDown()
+
+    def test_export_json_and_csv_match_the_ledger(self):
+        self.test_case.start_app()
+        task = self.test_case.import_one("ExpJob1")
+        self.assertEqual(
+            self.test_case.post(
+                "/api/material",
+                {
+                    "task_id": task["id"],
+                    "report_type": "不实信息/造谣传谣",
+                    "explanation": "说明含\"引号\"与\n换行",
+                    "evidence": "https://example.invalid/evidence?a=1,b=2",
+                },
+            )[0],
+            200,
+        )
+        status, snapshot = self.test_case.request("GET", "/api/export.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(snapshot["schema_version"], 4)
+        self.assertEqual(len(snapshot["tasks"]), 1)
+        self.assertEqual(snapshot["tasks"][0]["explanation"], '说明含\"引号\"与\n换行')
+        self.assertGreaterEqual(len(snapshot["task_events"]), 2)
+        self.assertEqual(snapshot["submission_attempts"], [])
+        self.assertIn("paused", snapshot["queue"])
+        status, payload = self.test_case.request("GET", "/api/export.csv")
+        self.assertEqual(status, 200)
+        rows = list(csv.reader(StringIO(payload["csv"])))
+        self.assertEqual(rows[0][0], "id")
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1][5], '说明含"引号"与\n换行')
+        self.assertEqual(rows[1][6], "https://example.invalid/evidence?a=1,b=2")
+
+    def test_export_empty_ledger(self):
+        self.test_case.start_app()
+        status, snapshot = self.test_case.request("GET", "/api/export.json")
+        self.assertEqual(status, 200)
+        self.assertEqual(snapshot["tasks"], [])
+        self.assertTrue(all(e["event_type"].startswith("queue_") for e in snapshot["task_events"]))
+        self.assertEqual(snapshot["submission_attempts"], [])
+        self.assertEqual(snapshot["schema_version"], 4)
+        status, payload = self.test_case.request("GET", "/api/export.csv")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["csv"].splitlines()[0][:2], "id")

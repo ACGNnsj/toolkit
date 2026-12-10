@@ -1,4 +1,5 @@
 import csv
+import json
 import os
 import re
 import shutil
@@ -462,6 +463,32 @@ def create_app(service=None, owner=None, collector=None):
         except ValueError as error:
             raise DomainError("模型配置无法解析：{0}".format(error)) from error
         return build_planner(rules, config, default_type=default_type)
+
+    TASK_CSV_COLUMNS = [
+        "id", "original_url", "stable_id", "canonical_url", "report_type",
+        "explanation", "evidence", "material_hash", "state", "target_id",
+        "source_uid", "published_at", "source_text", "repost_of",
+        "proposal_confidence", "proposal_notes", "previous_task_id",
+        "unlock_reason", "receipt_id", "error_code", "evidence_image",
+        "dismiss_reason", "unknown_reviewed_at", "submitted_at", "created_at",
+        "updated_at",
+    ]
+
+    @app.get("/api/export.json")
+    async def export_json():
+        snapshot = service.store.export_snapshot()
+        return JSONResponse(content=snapshot)
+
+    @app.get("/api/export.csv")
+    async def export_csv():
+        snapshot = service.store.export_snapshot()
+        buffer = StringIO()
+        writer = csv.DictWriter(buffer, fieldnames=TASK_CSV_COLUMNS)
+        writer.writeheader()
+        for row in snapshot["tasks"]:
+            writer.writerow({k: row.get(k, "") for k in TASK_CSV_COLUMNS})
+        text = buffer.getvalue()
+        return JSONResponse(content={"csv": text})
 
     @app.get("/api/state")
     async def get_state():
