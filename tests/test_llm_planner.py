@@ -178,7 +178,9 @@ class ModelCacheTest(unittest.TestCase):
 
     def test_fallback_is_never_cached_and_Reruns_model(self):
         chat = FakeChat(error=llm.LlmError("http 429 Too Many Requests", status=429))
-        planner = LlmPlanner(config=configured(), chat=chat)
+        # A permanently busy endpoint would otherwise sleep through the real
+        # backoff (2+4+8+16+32s) twice in this test.
+        planner = LlmPlanner(config=configured(), chat=chat, sleep=lambda seconds: None)
         first = planner.propose(self.TEXT)
         self.assertTrue(any("已回退关键词规则" in n for n in first.notes))
         second = planner.propose(self.TEXT)
@@ -351,7 +353,11 @@ class AsyncCollectTest(unittest.TestCase):
         self.assertIn("命中=刷单兼职日结", tasks[0].proposal_notes)
 
 class BusyEndpointTest(unittest.TestCase):
-    """A free endpoint rate-limits; one retry must save the draft."""
+    """A free endpoint rate-limits; the planner queues behind it.
+
+    A 429 is waited out with a doubling backoff (2s, 4s, 8s, 16s, 32s,
+    honouring Retry-After) up to six tries; a 5xx still gets one retry.
+    """
 
     TEXT = "澳门线上赌场，注册就送彩金，日赚上千，加V了解"
 
@@ -389,11 +395,46 @@ class BusyEndpointTest(unittest.TestCase):
 
     def test_a_persistent_rate_limit_still_falls_back(self):
         busy = llm.LlmError("http 429 Too Many Requests", status=429)
+        proposal, planner, chat, slept = self.run_planner([busy] * 6)
+        self.assertEqual(chat.calls, 6)
+        self.assertEqual(planner.summary()["fallback"], 1)
+        self.assertTrue(any("模型拟定失败" in note for note in proposal.notes))
+        self.assertEqual(slept, [2.0, 4.0, 8.0, 16.0, 32.0])
+
+    def test_a_rate_limited_endpoint_recovers_after_several_rounds(self):
+        busy = llm.LlmError("http 429 Too Many Requests", status=429)
+        proposal, planner, chat, slept = self.run_planner(
+            [busy, busy, busy, reply("违法信息/赌博", "澳门线上赌场")]
+        )
+        self.assertEqual(chat.calls, 4)
+        self.assertEqual(proposal.report_type, "违法信息/赌博")
+        self.assertEqual(planner.summary()["fallback"], 0)
+        self.assertEqual(planner.summary()["retried"], 3)
+        self.assertEqual(slept, [2.0, 4.0, 8.0])
+
+    def test_retry_after_header_wins_over_the_backoff(self):
+        busy = llm.LlmError("http 429 Too Many Requests", status=429, retry_after=7)
+        proposal, planner, chat, slept = self.run_planner(
+            [busy, reply("违法信息/赌博", "澳门线上赌场")]
+        )
+        self.assertEqual(chat.calls, 2)
+        self.assertEqual(proposal.report_type, "违法信息/赌博")
+        self.assertEqual(slept, [7.0])
+
+    def test_retry_after_is_capped(self):
+        busy = llm.LlmError("http 429 Too Many Requests", status=429, retry_after=3600)
+        proposal, planner, chat, slept = self.run_planner(
+            [busy, reply("违法信息/赌博", "澳门线上赌场")]
+        )
+        self.assertEqual(slept, [60.0])
+
+    def test_a_busy_server_error_is_retried_only_once(self):
+        busy = llm.LlmError("http 503 Service Unavailable", status=503)
         proposal, planner, chat, slept = self.run_planner([busy, busy])
         self.assertEqual(chat.calls, 2)
         self.assertEqual(planner.summary()["fallback"], 1)
-        self.assertTrue(any("模型拟定失败" in note for note in proposal.notes))
-        self.assertEqual(len(slept), 1)
+        self.assertEqual(planner.summary()["retried"], 1)
+        self.assertEqual(slept, [2.0])
 
     def test_a_rejected_key_is_not_retried(self):
         denied = llm.LlmError("http 401 unauthorized", status=401)

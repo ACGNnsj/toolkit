@@ -365,6 +365,14 @@ failed 分为两种：点击前失败（本地环境问题，如浏览器可执�
 - 界面：队列区新增 `#archive-filter` 下拉（默认「未归档」，可选「全部（含已归档）」「仅已归档」），与状态筛选、目标筛选、折叠终态独立组合（`app.js visibleTasks` 先过归档再过其余）；每张终态卡带归档理由框与按钮，已归档显示「已归档：<时间>」并可取消归档；批量归档只取当前筛选内的终态未归档条目，`confirm` 后调 `/api/archive-batch`，结果写 `#filter-status`。终态判定统一走 `TERMINAL_STATES`（含 dismissed），不再单列 submitted/failed/unknown。
 - 验证：全量 293 项通过（288 基线 +5 新增：core 软归档 2 项、API 单条/批量 2 项、浏览器折叠恢复 1 项；连带导出断言改 schema_version=5 并断言 archived_at 列存在），TEMP=D:/toolkit/artifacts/test-tmp，Chromium 149.0.7827.55。未做：真实库批量归档的运营动作、按时间自动归档（都留给操作者逐批决定）。
 
+### 10.14 模型限流排队：429 双倍退避、Retry-After 优先（2026-12-10）
+
+- 问题：免费端点第 6 次调用即 429，旧逻辑对所有可重试状态一视同仁——等 2 秒再试一次便回退关键词，限流窗口根本等不过去，整批被限流的条目只能靠「只补被限流回退的条目」事后重跑。
+- 语义（`src/weibo_report/planner.py` `_reply`）：429 走排队——双倍退避 2s、4s、8s、16s、32s，最多试 6 次，首次成功（有类型或判无投诉）即返回；端点回 `Retry-After` 时该等待优先于退避步，但封顶 60 秒。5xx（500/502/503/504）性质不同（故障而非排队），仍只重试 1 次、固定等 2 秒；401、连接失败、超时与坏回复一次失败直接回退，不变。
+- 透传（`src/weibo_report/llm.py`）：`LlmError` 新增 `retry_after` 字段；HTTP 错误时解析 `Retry-After` 头，仅整秒数（delta-seconds）形式可信，HTTP-date、负值与垃圾值一律回 None 走退避阶梯。
+- 注入缝：`LlmPlanner(..., sleep=...)` 可注入等待函数，缺省用 `time.sleep`；等待时才解析（`(self._sleep or time.sleep)(wait)`）——构造时绑死原始 `time.sleep` 会让测试的 `mock.patch("weibo_report.planner.time.sleep")` 失效（实测 147 秒真实睡眠、6 项假失败），故只存注入值、调用时决定。
+- 验证：新增 4 项（429 多轮恢复、Retry-After 优先、封顶 60 秒、5xx 只重试一次），既有持续 429 用例改断言试满 6 次且 slept=[2.0,4.0,8.0,16.0,32.0]；全量 297 项通过（293 基线 +4 新增），TEMP=D:/toolkit/artifacts/test-tmp，Chromium 149.0.7827.55。未做：跨进程限流队列、按端点自适应并发——单进程串行拟定已够，429 排队只是等窗口，不改拟定顺序。
+
 ## 11. 实施拆分与验收
 
 | 阶段 | 交付 | 验收 |

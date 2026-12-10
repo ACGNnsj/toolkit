@@ -21,9 +21,10 @@ MAX_RESPONSE_BYTES = 64 * 1024
 class LlmError(Exception):
     """A failure the planner turns into a keyword fallback, never a crash."""
 
-    def __init__(self, message, status=None):
+    def __init__(self, message, status=None, retry_after=None):
         super().__init__(message)
         self.status = status
+        self.retry_after = retry_after
 
 
 @dataclass(frozen=True)
@@ -50,6 +51,20 @@ class LlmConfig:
         key = self.api_key.strip()
         return "…" + key[-4:] if len(key) >= 8 else ""
 
+
+def _retry_after(value):
+    """Seconds from a Retry-After header, or None for anything unusable.
+
+    Only the plain delay-seconds form is understood; an HTTP-date or a
+    garbage value falls back to the planner backoff instead.
+    """
+    if value is None:
+        return None
+    try:
+        seconds = int(str(value).strip())
+    except ValueError:
+        return None
+    return float(seconds) if seconds >= 0 else None
 
 def load_config(path=None, env=None) -> LlmConfig:
     """Read the JSON config, then let WEIBO_LLM_* override every field.
@@ -152,9 +167,11 @@ def chat(config, messages, *, timeout=None):
             detail = error.read(400).decode("utf-8", "replace")
         except OSError:
             detail = ""
+        retry_after = _retry_after(error.headers.get("Retry-After") if error.headers else None)
         raise LlmError(
             "http {0} {1}".format(error.code, _scrub(detail, config)).strip(),
             status=error.code,
+            retry_after=retry_after,
         ) from error
     except (urllib.error.URLError, OSError, ValueError) as error:
         raise LlmError("endpoint unreachable: {0}".format(_scrub(error, config))) from error

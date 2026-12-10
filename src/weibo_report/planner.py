@@ -320,8 +320,15 @@ def _best(scores, repost_of):
 LLM_RULE_KEY_PREFIX = "llm:"
 MAX_QUOTE_LENGTH = 60
 FALLBACK_NOTE = "已回退关键词规则"
-# A free endpoint answers 429 after a handful of calls; retry those once.
+# A free endpoint answers 429 after a handful of calls, so a rate limit is
+# waited out behind a doubling backoff (2s, 4s, 8s, 16s, 32s) for up to
+# six tries; a Retry-After header, when the endpoint sends one, wins over
+# the step (capped). A 5xx is a different fault -- a hiccup, not a queue --
+# and still gets a single retry after the first wait.
 RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+RATE_LIMIT_ATTEMPTS = 6
+RATE_LIMIT_BACKOFF_SECONDS = 2.0
+RATE_LIMIT_MAX_WAIT_SECONDS = 60.0
 RETRY_ATTEMPTS = 2
 RETRY_BACKOFF_SECONDS = 2.0
 # Successful model verdicts are memoised for the life of the process: the
@@ -434,6 +441,7 @@ class LlmPlanner:
         chat=None,
         default_type="",
         max_quote_length=MAX_QUOTE_LENGTH,
+        sleep=None,
     ):
         self.rules = list(rules) if rules is not None else list(DEFAULT_RULES)
         self.config = config or llm.LlmConfig()
@@ -442,6 +450,7 @@ class LlmPlanner:
         self.report_types = tuple(sorted({rule.report_type for rule in self.rules}))
         self.stats = {"drafted": 0, "declined": 0, "fallback": 0, "retried": 0}
         self._chat = chat or llm.chat
+        self._sleep = sleep
 
     @property
     def enabled(self):
@@ -502,21 +511,33 @@ class LlmPlanner:
         return proposal
 
     def _reply(self, text, repost_of):
-        """Ask the model, retrying transient failures once before giving up.
+        """Ask the model, queueing behind a rate limit before giving up.
 
-        A free endpoint starts answering 429 after a handful of calls, so a
-        single attempt would quietly turn most of an account into keyword
-        fallbacks. Only busy or server-side statuses are retried; a bad key
-        or a rejected type still fails on the first try.
+        A free endpoint answers 429 after a handful of calls, so one retry
+        after two seconds almost never gets through -- a throttled run would
+        quietly turn most of an account into keyword fallbacks. A 429 is
+        therefore waited out behind a doubling backoff (2s, 4s, 8s, 16s,
+        32s) for up to six tries, honouring Retry-After when sent. A 5xx is
+        a hiccup rather than a queue and keeps its single retry; anything
+        else (a bad key, a timeout) still fails on the first try.
         """
-        for attempt in range(RETRY_ATTEMPTS):
+        attempt = 0
+        while True:
             try:
                 return self._chat(self.config, self.prompt(text, repost_of))
             except llm.LlmError as error:
-                if attempt + 1 >= RETRY_ATTEMPTS or error.status not in RETRY_STATUSES:
+                if error.status == 429 and attempt + 1 < RATE_LIMIT_ATTEMPTS:
+                    wait = error.retry_after
+                    if wait is None:
+                        wait = RATE_LIMIT_BACKOFF_SECONDS * (2 ** attempt)
+                elif error.status in RETRY_STATUSES and attempt + 1 < RETRY_ATTEMPTS:
+                    wait = RETRY_BACKOFF_SECONDS
+                else:
                     raise
                 self.stats["retried"] += 1
-                time.sleep(RETRY_BACKOFF_SECONDS * (attempt + 1))
+                wait = min(max(float(wait), 0.0), RATE_LIMIT_MAX_WAIT_SECONDS)
+                (self._sleep or time.sleep)(wait)
+                attempt += 1
 
     def __call__(self, text, repost_of=None):
         """The collector runs inside the event loop, so the HTTP call gets a thread."""
